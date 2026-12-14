@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -114,6 +115,167 @@ SYMBOL_FONT_CANDIDATES = [
 ]
 
 
+COMMON_FONT_NAME_MAP = {
+    "arial": [
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/Arial.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/arial.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+    ],
+    "helvetica": [
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "C:/Windows/Fonts/arial.ttf",
+    ],
+    "times new roman": [
+        "C:/Windows/Fonts/times.ttf",
+        "C:/Windows/Fonts/timesnewroman.ttf",
+        "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+    ],
+    "times": [
+        "C:/Windows/Fonts/times.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
+    ],
+    "simsun": ["C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/simsun.ttf"],
+    "宋体": ["C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/simsun.ttf"],
+    "simhei": ["C:/Windows/Fonts/simhei.ttf"],
+    "黑体": ["C:/Windows/Fonts/simhei.ttf"],
+    "microsoft yahei": ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyh.ttf"],
+    "微软雅黑": ["C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/msyh.ttf"],
+    "noto sans cjk sc": [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    ],
+    "思源黑体": [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+    ],
+    "noto serif cjk sc": [
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
+    ],
+    "思源宋体": [
+        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSerifCJK-Regular.ttc",
+    ],
+    "dejavu sans": [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "DejaVuSans.ttf",
+    ],
+    "calibri": ["C:/Windows/Fonts/calibri.ttf"],
+    "verdana": ["C:/Windows/Fonts/verdana.ttf"],
+    "segoe ui": ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/seguisym.ttf"],
+    "courier new": ["C:/Windows/Fonts/cour.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"],
+}
+
+_font_files_cache = None
+
+
+def _font_files():
+    global _font_files_cache
+    if _font_files_cache is not None:
+        return _font_files_cache
+    dirs = [
+        os.path.expanduser("~/.fonts"),
+        os.path.expanduser("~/.local/share/fonts"),
+        "/usr/share/fonts",
+        "/usr/local/share/fonts",
+        "/Library/Fonts",
+        "/System/Library/Fonts",
+        "C:/Windows/Fonts",
+    ]
+    files = []
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for root, _, fs in os.walk(d):
+            for f in fs:
+                if f.lower().endswith((".ttf", ".ttc", ".otf")):
+                    files.append(os.path.join(root, f))
+    _font_files_cache = files
+    return files
+
+
+def find_font_by_name(name):
+    """Resolve a font family name or path to a usable font file path."""
+    if not name or not isinstance(name, str):
+        return None
+    name = name.strip()
+    if is_usable_font_path(name):
+        return name
+    key = name.lower()
+    if key in COMMON_FONT_NAME_MAP:
+        hit = first_existing(COMMON_FONT_NAME_MAP[key])
+        if hit:
+            return hit
+    try:
+        import matplotlib.font_manager as fm
+        # exact family match first, then partial match; never accept the default fallback
+        for entry in fm.fontManager.ttflist:
+            if entry.name.lower() == key and is_usable_font_path(entry.fname):
+                return entry.fname
+        for entry in fm.fontManager.ttflist:
+            if key in entry.name.lower() and is_usable_font_path(entry.fname):
+                return entry.fname
+    except Exception:
+        pass
+    # heuristic: match tokens against installed font file names
+    tokens = [t for t in re.split(r"[^a-z0-9]+", key) if t]
+    if tokens:
+        for p in _font_files():
+            low = os.path.basename(p).lower()
+            if all(tok in low for tok in tokens) and is_usable_font_path(p):
+                return p
+    # style hints when exact name is unavailable (check CJK hints before generic sans)
+    if any(t in key for t in ("cjk", "hei", "yahei", "pingfang", "song", "noto sans cjk", "noto serif cjk", "宋", "黑", "思源")):
+        return first_existing(CJK_FONT_CANDIDATES)
+    if any(t in key for t in ("serif", "times", "roman")):
+        return first_existing(SERIF_FONT_CANDIDATES)
+    if any(t in key for t in ("sans", "arial", "helvetica", "calibri", "verdana", "segoe")):
+        return first_existing(LATIN_FONT_CANDIDATES)
+    return None
+
+
+def parse_font_spec(spec):
+    """Return candidate font file paths for a string/dict font requirement."""
+    out = []
+    if not spec:
+        return out
+    if isinstance(spec, dict):
+        lower = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in spec.items()}
+        for k in ("fontpath", "path", "file", "filename", "src"):
+            if isinstance(lower.get(k), str):
+                hit = find_font_by_name(lower[k])
+                if hit and hit not in out:
+                    out.append(hit)
+        for k in ("family", "fontfamily", "name", "fontname", "font", "typeface"):
+            if isinstance(lower.get(k), str):
+                hit = find_font_by_name(lower[k])
+                if hit and hit not in out:
+                    out.append(hit)
+        return out
+    if isinstance(spec, str):
+        # A requirement string may include a font name plus size, e.g. "Arial 8 pt"
+        hit = find_font_by_name(spec)
+        if hit:
+            out.append(hit)
+        else:
+            # strip size tokens and retry
+            cleaned = re.sub(r"\d+(?:\.\d+)?\s*(?:pt|px)?", "", spec, flags=re.I).strip(" ,;-")
+            hit = find_font_by_name(cleaned)
+            if hit:
+                out.append(hit)
+    return out
+
+
 def _matplotlib_dejavu_paths():
     out = []
     try:
@@ -162,9 +324,12 @@ def first_existing(paths):
 def resolve_primary_font(line, default_font=None):
     """Choose the primary font before per-character fallback."""
     text = line.get("text", "")
-    explicit = line.get("font_path") or line.get("font")
-    if explicit and is_usable_font_path(str(explicit)):
-        return str(explicit)
+    # Explicit font path / family / requirement always wins when resolvable.
+    for key in ("font_path", "font_family", "font_name", "font", "font_requirement", "typeface"):
+        if line.get(key):
+            for p in parse_font_spec(line.get(key)):
+                if is_usable_font_path(p):
+                    return p
     cjk = has_cjk(text) or str(line.get("lang", "")).lower() in ("zh", "bilingual")
     style = str(line.get("font_style") or "").lower()
     base = [default_font] if default_font else []
@@ -231,11 +396,12 @@ def glyph_ok(path, ch):
         return True
     cmap = font_codepoints(path)
     if cmap is None:
-        # heuristic when fontTools is not installed
+        # heuristic when fontTools is not installed: CJK glyphs need a CJK font;
+        # non-CJK symbols/prefer non-CJK fonts that usually include symbol ranges
         if has_cjk(ch):
             return is_cjk_font_path(path)
-        return not is_cjk_font_path(path) or True
-    return ord(ch) in cmap or (len(ch) == 1 and ord(ch) in (0xFE0F, 0x200D))
+        return not is_cjk_font_path(path)
+    return ord(ch) in cmap or (ord(ch) in (0xFE0F, 0x200D))
 
 
 def get_font(path, size, bold=False):
@@ -376,24 +542,37 @@ def sample_text_color(img, bbox, bg):
 
 
 def flatten_lines(patch):
+    inherited_font = patch.get("font") or patch.get("font_path") or patch.get("font_family")
     if patch.get("lines"):
         lines = []
         for ln in patch["lines"]:
             if isinstance(ln, str):
-                lines.append({"text": ln})
+                ln = {"text": ln}
             elif isinstance(ln, dict):
-                lines.append(dict(ln))
+                ln = dict(ln)
+                if inherited_font and not any(ln.get(k) for k in ("font", "font_path", "font_family", "font_name")):
+                    ln["font"] = inherited_font
+            else:
+                continue
+            lines.append(ln)
         return lines
     if patch.get("blocks"):
         lines = []
         for blk in patch["blocks"]:
             fs = blk.get("font_px") or blk.get("font_size") or patch.get("font_size")
             lang = blk.get("lang")
+            block_font = blk.get("font") or blk.get("font_path") or blk.get("font_family") or inherited_font
             for text in blk.get("lines", []):
-                lines.append({"text": text, "font_size": fs, "lang": lang, "line_height_px": blk.get("line_height_px")})
+                ln = {"text": text, "font_size": fs, "lang": lang, "line_height_px": blk.get("line_height_px")}
+                if block_font:
+                    ln["font"] = block_font
+                lines.append(ln)
         return lines
     if patch.get("text"):
-        return [{"text": patch["text"], "font_size": patch.get("font_size")}]
+        ln = {"text": patch["text"], "font_size": patch.get("font_size")}
+        if inherited_font:
+            ln["font"] = inherited_font
+        return [ln]
     return []
 
 
@@ -482,6 +661,11 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
         })
 
     total_h = sum(p["line_height"] for p in prepared)
+    if total_h > bh - 2 * padding + 1e-6:
+        warnings.append(
+            f"text block height {total_h:.1f}px exceeds box height {bh}px (padding {padding}); "
+            "lines may be clipped - expand the bbox, reduce font size, or move the label to free space"
+        )
     if valign == "top":
         y_cursor = padding
     elif valign == "bottom":
@@ -587,6 +771,7 @@ def main():
                 "align": lab.get("align", "center"),
                 "valign": lab.get("valign", "middle"),
                 "line_spacing": lab.get("line_spacing", args.line_spacing),
+                "font": lab.get("font"),
                 "blocks": lab.get("blocks", []),
             })
     if not isinstance(patches, list):
