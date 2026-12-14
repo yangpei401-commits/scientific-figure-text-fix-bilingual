@@ -23,12 +23,18 @@ except Exception:
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".pdf", ".svg"}
 RESULT_FIELD_CONTAINERS = {
     "requiredfields", "resultfields", "requiredresultfields", "resultfieldnames",
-    "requiredresultfieldnames", "fields",
+    "requiredresultfieldnames", "fields", "resultjsonfields",
+    "requiredresultfieldslist", "resultcontractfields", "resultfieldsrequired",
+    "metadatarequiredfields",
 }
-SCHEMA_KEYS = {"resultschema", "resultjsonschema", "outputschema", "outputjsonschema"}
+SCHEMA_KEYS = {
+    "resultschema", "resultjsonschema", "outputschema", "outputjsonschema",
+    "resultjsonschema", "resultcontract", "resultmetaschema",
+}
 FILE_LIST_KEYS = {
     "requiredoutputs", "outputs", "outputfiles", "deliverables", "artifacts",
     "expectedoutputs", "expectedartifacts", "requiredoutputfiles",
+    "requiredoutputartifacts", "requiredfiles", "expectedfiles", "outputartifacts",
 }
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.\-]*$")
 
@@ -165,6 +171,9 @@ def choose_autofill(name, context):
     if nk in {"caseid", "id"}:
         return case_id
     if "language" in nk or nk in {"lang", "langversion", "outputlang"}:
+        raw = context.get("language_raw")
+        if ("raw" in nk or "version" in nk) and isinstance(raw, str) and raw.strip():
+            return raw
         return language if language != "unknown" else None
     if "labelcheck" in nk or "labelaudit" in nk or "labelverification" in nk or "labelresult" in nk:
         if label_check_path:
@@ -241,6 +250,7 @@ def main():
         "notes": args.notes,
         "status": args.status,
         "language": brief.get("target_language", "unknown"),
+        "language_raw": brief.get("language_raw"),
         "case_id": brief.get("case_id"),
     }
 
