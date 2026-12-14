@@ -96,10 +96,10 @@ python scripts/plan_layout.py --brief /app/work/input_brief.json --layout-input 
 ```
 
 ```bash
-python scripts/composite_labels.py --image /input/original.png --plan /app/work/edit_patches.json --out /app/output/figure_bilingual.png
+python scripts/composite_labels.py --image /input/original.png --plan /app/work/edit_patches.json --out /app/output/figure_bilingual.png --summary-out /app/work/composite_summary.json
 ```
 
-脚本只修改各 patch 的 bbox 区域；bbox 外像素保持不变。若旧标签区域背景复杂，可先用图像编辑工具修补该 bbox，再把修补后的背景图作为 `--image` 并以 `"background": "transparent"` 叠加文字。
+脚本只修改各 patch 的 bbox 区域；bbox 外像素保持不变。多行按统一比例缩放，旋转不扩大修改框；`all_passed=false` 或退出码 2 表示仍有溢出，必须重排版。若旧标签区域背景复杂，可先用图像编辑工具修补该 bbox，再把修补后的背景图作为 `--image` 并以 `"background": "transparent"` 叠加文字。
 
 ## 5. 标签核对
 
@@ -145,7 +145,12 @@ python scripts/make_result.py \
   --output-dir /app/output \
   --status success \
   --notes "已按输入文本完成中文与英文双语排版，并逐标签核对通过" \
+  --require-verification \
+  --label-check /app/output/label_check.json \
+  --preservation-report /app/work/preservation_report.json \
+  --composite-report /app/work/composite_summary.json \
+  --strict \
   --out /app/output/result.json
 ```
 
-如 `output_contract` 含脚本无法自动推断的字段，先写 `/app/work/result_fields.json`，再通过 `--fields /app/work/result_fields.json` 合并；`--strict` 会在必需字段或必需输出文件缺失时返回非零退出码。
+如 `output_contract` 含脚本无法自动推断的字段，先写 `/app/work/result_fields.json`，再通过 `--fields /app/work/result_fields.json` 合并。`--strict` 检查必需字段、输出文件及 Schema；`--require-verification` 检查标签、像素保持和合成摘要，失败返回 4。
