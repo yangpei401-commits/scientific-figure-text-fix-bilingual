@@ -61,6 +61,8 @@
    - 必须包含合同要求的每一个字段（含嵌套对象的必需键）；
    - 字段值必须来自实际产物：文件路径、语言代码、核对结果、状态、限制说明；
    - 缺失或无法计算的值用 `null` / `not_available` 并写明原因，不得编造数值。
+   - 对 JSON Schema，只有 `required` 数组中的键是必填；`properties` 仅描述允许字段及其类型，不能把全部可选属性当成必填。嵌套对象和数组按 Schema 递归校验。
+   - 使用 `make_result.py --require-verification` 时，标签核对、框外像素保持和合成摘要必须全部通过；失败时状态改为 `failed` 并返回 4，缺字段/文件或 Schema 错误在 `--strict` 下返回 3。
 4. 常见字段含义：
    - `output_images` / `output_image` / `images` / `artifacts`：实际生成文件的路径或列表；
    - `language` / `language_version`：`zh` / `en` / `bilingual`（按输入写法，如输入要求 `zh-en`，可同时给出规范化值）；
