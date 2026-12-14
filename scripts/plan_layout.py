@@ -473,6 +473,8 @@ def plan_label(label, language, defaults):
         "align": label.get("align", "center"),
         "valign": label.get("valign", "middle"),
         "font": label.get("font"),
+        "bold": label.get("bold", False),
+        "italic": label.get("italic", False),
         "warnings": warnings,
     }
 
@@ -512,7 +514,7 @@ def merge_layout_input(brief_labels, layout_input):
             for k, v in ov.items():
                 if k == "id":
                     continue
-                if k in ("bbox", "width", "height", "base_font_px", "base_font", "min_font_px", "min_font", "font_size", "font_px", "font", "language", "output_language", "align", "valign"):
+                if k in ("bbox", "width", "height", "base_font_px", "base_font", "min_font_px", "min_font", "font_size", "font_px", "font", "language", "output_language", "align", "valign", "bold", "italic", "font_style", "weight"):
                     lab2[k] = v
                 elif k in ("available_width", "available_height"):
                     lab2["width" if k.endswith("width") else "height"] = v
