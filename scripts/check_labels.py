@@ -132,6 +132,32 @@ def extract_rendered_lang(entry, lang):
     return None
 
 
+def explicit_lang_keys_present(entry):
+    if not isinstance(entry, dict):
+        return False
+    all_lang_keys = LANG_KEYS["zh"] | LANG_KEYS["en"]
+    for k in entry.keys():
+        if norm_key(k) in all_lang_keys:
+            return True
+    for container in ("translations", "bilingual", "languages", "lang_map", "langmap"):
+        sub = entry.get(container)
+        if isinstance(sub, dict):
+            for k in sub.keys():
+                if norm_key(k) in all_lang_keys:
+                    return True
+    return False
+
+
+def single_text_of(entry):
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict):
+        for k, v in entry.items():
+            if norm_key(k) in SINGLE_KEYS and isinstance(v, str):
+                return v
+    return None
+
+
 def entry_has_lang(entry, lang):
     if isinstance(entry, dict):
         for k in entry.keys():
@@ -224,6 +250,9 @@ def compare_label(label, entry, language):
             "checks": [],
             "warnings": exp_warnings,
         }
+    combined = None
+    if language == "bilingual" and not explicit_lang_keys_present(entry):
+        combined = single_text_of(entry)
     # language purity: rendered must not contain extra language keys when only one expected
     if language in ("zh", "en") and isinstance(entry, dict):
         other = "en" if language == "zh" else "zh"
@@ -233,6 +262,16 @@ def compare_label(label, entry, language):
                 issues.append(f"extra language '{other}' supplied for {language}-only case")
 
     for lang, exp_text in exp.items():
+        if combined is not None and lang in ("zh", "en"):
+            exp_norm = normalize_text(exp_text, "zh" if lang == "zh" else "en")
+            joined_zh = normalize_text(combined, "zh")
+            joined_en = normalize_text(combined, "en")
+            if exp_norm and (exp_norm in joined_zh or exp_norm in joined_en):
+                checks.append({"lang": lang, "status": "pass", "text": exp_norm, "match_mode": "combined_substring"})
+            else:
+                issues.append(f"{lang} text missing from combined bilingual rendered text: expected '{exp_norm}'")
+                checks.append({"lang": lang, "status": "fail", "expected": exp_norm, "rendered": joined_en, "reason": "not in combined text"})
+            continue
         rend = extract_rendered_lang(entry, lang if lang != "default" else "en")
         if rend is None and lang == "bilingual":
             # if entry is a single string or has text key
@@ -271,6 +310,10 @@ def compare_label(label, entry, language):
     # old wrong text residue
     original = label.get("original")
     if original:
+        expected_variants = []
+        for t in exp.values():
+            expected_variants.append(normalize_text(t, "zh"))
+            expected_variants.append(normalize_text(t, "en"))
         for lang, exp_text in exp.items():
             rend = extract_rendered_lang(entry, lang if lang != "default" else "en")
             if rend is None and isinstance(entry, str):
@@ -279,9 +322,12 @@ def compare_label(label, entry, language):
                 continue
             lang_norm = "zh" if lang == "zh" else "en"
             o_norm = normalize_text(original, lang_norm)
-            e_norm = normalize_text(exp_text, lang_norm)
             r_norm = normalize_text(rend, lang_norm)
-            if o_norm and o_norm != e_norm and o_norm in r_norm and o_norm not in e_norm:
+            # If the "old" text is legitimately part of any expected language
+            # version (e.g., a label unchanged in English inside a bilingual
+            # block), do not treat its presence as wrong-text residue.
+            legit = any(o_norm and (o_norm == ev or o_norm in ev) for ev in expected_variants)
+            if o_norm and not legit and o_norm in r_norm:
                 msg = f"old text residue '{original}' present in {lang} rendered text"
                 if msg not in issues:
                     issues.append(msg)
