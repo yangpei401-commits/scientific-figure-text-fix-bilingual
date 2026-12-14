@@ -22,12 +22,14 @@
 - **`references/examples.md`**：给出从输入、布局规划、局部合成、标签核对到 `result.json` 的完整调用示例与 JSON 片段。
 - **`scripts/intake_case.py`**：仅用标准库读取并规范化 `case.json`，尽量识别 `case_id`、目标语言、原图、标签（原文/正确文本/中英对照/位置/字体）和 `output_contract`，输出 `input_brief.json` 并列出警告。
 - **`scripts/plan_layout.py`**：基于字符类别的 em 宽度估算，尝试不同字号并做动态规划换行，输出每个标签的 `chosen_font_px`、`fits`、`action`（`keep` / `shrink` / `expand_or_move`）以及每个语言块的行数与宽高；中英文分别遵循词边界/汉字边界和不可拆分科学单元规则。
-- **`scripts/composite_labels.py`**：在给定 bbox 内清除旧文字并绘制准确 Unicode 文本，bbox 外像素保持不变；支持自动采样背景色与文字色、自动缩小、对齐、旋转、从 `layout_plan.json` 直接读取布局并继承其中记录的字体要求；可按输入给出的字体名/字体族解析可用字体文件（如 Arial、Times New Roman、SimSun、SimHei、Microsoft YaHei、Noto Sans CJK SC 等），并通过 `fontTools` 做逐字符字体回退（CJK 字符与 `₂`、`⁻`、`μ` 等符号可使用不同字体），避免缺字方框；当文本块高度超出 bbox 时会在摘要中给出裁剪风险警告。
+- **`scripts/analyze_layout.py`**：使用 Pillow + NumPy 在标签框四方向扫描新增区域，以局部背景色差和其他标签框为约束，输出安全扩展量、推荐/备选 bbox、碰撞像素比例和警告，并生成供 `plan_layout.py` 重规划的 `layout_input_expanded.json`；只建议扩展，不替 AI 做语义判断。
+- **`scripts/composite_labels.py`**：在给定 bbox 内清除旧文字并绘制准确 Unicode 文本，bbox 外像素保持不变；支持自动采样文字色、自动缩小、对齐、旋转、从 `layout_plan.json` 直接读取布局并继承字体要求；背景支持纯色、四边界插值、局部 Laplace 扩散及智能 `auto` 选择，复杂背景可用显式 `inpaint`，高对比图形交界处自动保守填色；可按输入给出的字体名/字体族和 `bold`、`italic`、`weight`、`style` 解析 Arial、Times、Calibri、Verdana、Segoe UI、微软雅黑等相应字体变体，并通过 `fontTools` 做逐字符字体回退（CJK 字符与 `₂`、`⁻`、`μ` 等符号可使用不同字体），避免缺字方框；摘要记录实际背景方法、字体、样式和裁剪风险。
+- **`scripts/ocr_labels.py`**：可选调用 Tesseract 对最终图片逐标签裁剪、放大并生成原始转写与 `ocr_report.json`；仅在所需中英文语言包齐全时运行，不自动纠错，缺语言包或识别失败时明确返回不可用，仍要求视觉复核。
 - **`scripts/check_labels.py`**：将实际渲染文字与 `input_brief.json` 逐标签、逐语言比较（Unicode NFC，忽略换行造成的空白差异），检查缺失语言、多余语言、旧错字残留与必需科学符号，并兼容把双语写成单个合并字符串的转写格式；输出 `label_check.json` 并以退出码区分通过/失败。
 - **`scripts/verify_preservation.py`**：使用 Pillow + NumPy 比较原图与改后图在目标 bbox 外的像素变化比例，辅助验证非目标图形保持不变。
 - **`scripts/make_result.py`**：从 `output_contract` 递归识别必需的 `result.json` 字段与必需输出文件，合并调用者字段并检查缺失项，确保包含 `case_id`。
 
-**调用与复用方式**：在新案例中，AI 只需读取 `SKILL.md`，按第 1–6 步依次运行 `intake_case.py`、`plan_layout.py`、`composite_labels.py`（或使用环境提供的生图/编辑工具并套用 `edit-prompts.md` 模板）、`check_labels.py`、`verify_preservation.py`、`make_result.py`。所有脚本都可从命令行独立运行，输入输出均为 JSON/图片文件，不依赖固定案例路径；隐藏案例字段不同可由 `intake_case.py` 的别名识别和 AI 对原始 `case.json` 的人工核对共同兜底。
+**调用与复用方式**：在新案例中，AI 只需读取 `SKILL.md`，按第 1–6 步依次运行 `intake_case.py`、`plan_layout.py`；有溢出/碰撞风险时运行 `analyze_layout.py` 并重规划；随后运行 `composite_labels.py`（或使用环境提供的生图/编辑工具并套用 `edit-prompts.md` 模板）；可选以 `ocr_labels.py` 预填转写，再经视觉复核运行 `check_labels.py`、`verify_preservation.py`、`make_result.py`。所有脚本都可从命令行独立运行，输入输出均为 JSON/图片文件，不依赖固定案例路径；隐藏案例字段不同可由 `intake_case.py` 的别名识别和 AI 对原始 `case.json` 的人工核对共同兜底。
 
 ## 好效果
 
@@ -37,17 +39,23 @@
    - `intake_case.py` 正确识别 `case_id`、`target_language=bilingual`、3 个标签的原文/正确文本/中英对照/bbox/字体与输出合同，无警告。
    - `plan_layout.py` 在 40 px、45 px、30 px 高的原标签框内分别把 18 px 基准字号调整到 15 px、17 px、11 px，使双语块（中文为主、英文约 0.85 倍）完整放进框内，并输出换行与宽高；对 60×14 px 的极端窄框样例正确输出 `fits=false`、`action=expand_or_move` 与所需空间警告。
    - `composite_labels.py` 只在 3 个目标 bbox 内修改图片；首次测试发现 Arial 与微软雅黑缺少 `₂`、`⁻` 字形导致方框，加入逐字符字体回退（回退到 DejaVu Sans）后重新生成并人工查看图片：中文、英文、上下标与单位均完整显示，无方框，原曲线与红点未被改动。
-   - `verify_preservation.py` 对改后图报告：尺寸一致；目标框外 207,600 像素中变化 0 像素（0.0%），目标框内 5,178 像素发生变化（14.5%），判定通过。
+   - `verify_preservation.py` 对最终回归图报告：尺寸一致；目标框外 207,600 像素中变化 0 像素（0.0%），目标框内 5,092 像素发生变化（14.3%），判定通过。
    - `check_labels.py` 对逐字转写的正确版本报告 3/3 通过（退出码 0）；对故意写错 `CO2`、`umol m-2 s-1`、缺失英文行的版本报告 1 通过 / 2 失败（退出码 2），并给出首个差异字符、缺失符号列表、旧错字残留与缺失语言诊断。
    - 后续补充验证：`composite_labels.py` 能按 `Arial 8 pt` 与 `{"family":"Arial"}` 解析到实际字体文件，并保持逐字符回退；`check_labels.py` 对把中英文写成一个合并字符串的转写版本报告 3/3 通过（退出码 0），且仍能检出写错旧文本的版本（退出码 2）；`intake_case.py` 对 0–1 归一化 bbox 能给出需转换为像素坐标的警告；`find_font_by_name` 对 Arial、Times New Roman、SimSun 解析到对应字体文件，对不存在的 Noto Sans CJK SC 在 Windows 上回退到微软雅黑。
    - `make_result.py` 按合同生成 `result.json`，包含 `case_id`、`language`、`output_images`、`label_check`、`status`、`notes`，未报告缺失字段或缺失输出文件。
 2. **另一种字段结构的合成样例（`ALT-1`）**：使用 `id`、嵌套 `requirements.output_language` 对象、`target_labels` 映射、`box` 对象和 `result_schema`；`intake_case.py` 识别为 `zh` 并解析出标签与 bbox。`make_result.py` 在缺少图片时正确报告 `output_image` 缺失、`figure_zh.png` 缺失，`--strict` 返回退出码 3，说明缺失检测有效。
+3. **像素感知扩展与重规划（`EXPAND-1`）**：初始 140×40 px 标签框在 18 px 最小字号下需要约 129.78×65.25 px，`plan_layout.py` 报告 `fits=false`；`analyze_layout.py` 推荐向上/向下各扩展 17 px 至 `[250,13,390,87]`，新增区域非背景像素比例为 0、`fits_required=true`；以生成的扩展输入重跑后 `fits=true`，最终选择 19 px。另一个靠近曲线和其他文字的受阻样例未得到满足所需宽高的安全框，正确保留人工移位/缩字警告。
+4. **背景与字体变体**：在平滑渐变背景上，`auto` 选择四边界插值，标签框上下边缘相对原背景的平均绝对误差为 0.300，纯色填充为 7.238，插值后视觉未见明显矩形补丁。显式 Laplace 扩散路径也已实际运行；高对比曲线附近 `auto` 会保守填色以避免颜色渗入。Arial 的 `bold`、`italic`、`bold+italic` 分别实际加载 `arialbd.ttf`、`ariali.ttf`、`arialbi.ttf`。
+5. **真实 Tesseract OCR 检查**：本机 Tesseract 5.4.0 仅有 `eng`，没有中文语言包。对两个英文合成标签运行 `ocr_labels.py` 均成功返回原始转写；随后 `check_labels.py` 判定 `Time (h)` 通过，但 `Temperature (°C)` 的度数符号被误识别，1/2 通过、退出码 2，证明核对能发现 OCR 科学符号错误。对双语样例，脚本因缺 `chi_sim`/`chi_tra` 返回 `unavailable`、退出码 3，未用英文 OCR 冒充双语转写。
+
+最终统一回归共执行 20 项命令/断言，所有退出码与断言均符合预期，0 项意外失败；其中故意错误标签、OCR 符号错误、缺中文 OCR 语言包和缺结果文件的检查按预期返回非零退出码。
 
 **仍会失败或有局限的情况**：
 
 - 尚未在实际平台的隐藏案例、真实生图模型和其运行字体环境中验证；生图模型的局部编辑漂移、字体可用性与最终视觉效果只能在平台测试时确认。
-- `composite_labels.py` 默认使用纯色背景填充旧标签区域；若标签位于渐变、纹理或跨越线条的复杂背景上，可能需要先用图像编辑模型修补背景，再以透明背景叠加文字，否则可能留下可见矩形色块。
-- `plan_layout.py` 的宽度为字符类别 em 估算而非真实字体度量；最终仍需按 `SKILL.md` 做视觉检查，必要时微调字号/换行。
-- 未内置 OCR；标签转写依赖 AI 的视觉识别与人工检查，`check_labels.py` 只能核对转写文本与输入是否一致，不能证明视觉渲染本身无误。
+- 背景插值/扩散只能近似恢复被旧文字覆盖的区域；高对比曲线或文字穿过标签框时，`auto` 会保守填色，仍可能有矩形痕迹。显式扩散也可能产生模糊，复杂线条背景仍需生图模型 mask 修补与视觉复核。
+- `plan_layout.py` 的宽度为字符类别 em 估算而非真实字体度量；`analyze_layout.py` 使用局部背景色差阈值，不能保证识别所有语义对象。推荐扩展、最终换行和遮挡情况仍需按 `SKILL.md` 视觉检查。
+- OCR 仍是易错的辅助转写；本地实测已出现度数符号误识别，中文和上下标依赖语言包与图像质量。`check_labels.py` 核对转写文本与输入是否一致，不能单独证明视觉渲染无误。
+- 粗体/斜体文件映射覆盖常见字体族；不存在相应变体的字体族会回退，实际字体以合成摘要为准，自定义字体的视觉效果仍需检查。
 - `make_result.py` 只能自动推断常见字段名；若隐藏案例的 `output_contract` 使用非常规字段结构，AI 需要按 `references/case-contract.md` 手工提供 `--fields` 并在交付前确认全部必需字段。
 - `GITHUB_URL.txt` 指向公开仓库 https://github.com/yangpei401-commits/scientific-figure-text-fix-bilingual （第二行注明入口文件 `SKILL.md`）；评审无需登录即可打开。
