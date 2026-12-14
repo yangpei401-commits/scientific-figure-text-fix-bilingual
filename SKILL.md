@@ -49,7 +49,7 @@ python "$SKILL_DIR/scripts/intake_case.py" \
   --out /app/work/input_brief.json
 ```
 
-脚本会尽量识别 `case_id`、目标语言、原图路径、目标标签列表（原文/正确文本/中文/英文/位置/字体）、`output_contract`，并把识别不到的内容写入 `warnings`。**脚本只是辅助**：无论脚本结果如何，都要亲自查看 `/input/case.json` 的原始键和值，尤其是 `output_contract`。
+脚本会尽量识别 `case_id`、目标语言、原图路径、目标标签列表（原文/正确文本/中文/英文/位置/字体）、`output_contract`，并把识别不到的内容写入 `warnings`。检测到 0–1 归一化 `xyxy` bbox 且能读取原图尺寸时，会自动转换为像素坐标，并在 `bbox_transformations` 中保留原始 bbox、图像尺寸和转换结果；尺寸不可读时只警告，不猜测。**脚本只是辅助**：无论脚本结果如何，都要亲自查看 `/input/case.json` 的原始键和值，尤其是 `output_contract`。
 
 需要了解字段别名与合同解读规则时，读取 `$SKILL_DIR/references/case-contract.md`。
 
@@ -161,7 +161,7 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
    - `auto`：均匀背景纯色填充，平滑低对比背景四边界插值，中等复杂低对比背景扩散；高对比曲线/文字交界处保守使用纯色，避免颜色渗入标签；
    - `transparent`：背景已由其他工具修补时仅叠加文字。
    可用 `--background solid|gradient|inpaint|...` 统一覆盖。摘要记录选择的方法、环带统计和迭代信息。插值/扩散仍是近似，复杂线条穿过旧文字时优先生成模型 mask 修补，并检查矩形痕迹和颜色渗出。
-2. 用 `$SKILL_DIR/scripts/composite_labels.py` 按 `layout_plan.json` 的换行与字号把准确 Unicode 文本绘制回原图；该脚本只修改给定 bbox 区域，其余像素原样保留。脚本会按字符逐个做字形回退（例如中文用 CJK 字体，`₂`、`⁻`、`μ` 等符号回退到覆盖该字符的字体），按 `bold`/`italic` 选择对应字体变体，并在摘要中列出实际字体、样式和裁剪风险。
+2. 用 `$SKILL_DIR/scripts/composite_labels.py` 按 `layout_plan.json` 的换行与字号把准确 Unicode 文本绘制回原图；该脚本只修改给定 bbox 区域，其余像素原样保留。脚本会按字符逐个做字形回退（例如中文用 CJK 字体，`₂`、`⁻`、`μ` 等符号回退到覆盖该字符的字体），按 `bold`/`italic` 选择对应字体变体，并在摘要中列出实际字体、样式和裁剪风险。同一标签的全部行使用统一缩放因子，保持中英文字号比例，同时按真实字形宽高约束布局；达到最小字号仍放不下时返回退出码 2，不得直接交付。旋转只作用于文字层，不旋转背景、不扩大 bbox；旋转后文字若超出原框同样判定失败。
 3. 若本地修补仍有可见矩形、模糊或背景不连续，只用生成模型修补该 bbox，再把修补后的 bbox 贴回原图（避免整图重绘漂移）；或者在修补后的图上以 `"background": "transparent"` 只叠加文字。
 
 `composite_labels.py` 的输入补丁格式示例：
@@ -190,8 +190,11 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
 python "$SKILL_DIR/scripts/composite_labels.py" \
   --image /input/original.png \
   --plan /app/work/edit_patches.json \
-  --out /app/output/figure_edited.png
+  --out /app/output/figure_edited.png \
+  --summary-out /app/work/composite_summary.json
 ```
+
+`composite_summary.json` 的 `all_passed` 必须为 `true`，每个标签的 `fits` 也必须为 `true`。若为 `false` 或命令返回 2，读取 `overflow`、`scale_factor` 和警告，回到第 3 节扩展、移位或重排版后重新生成，不得把该图片作为成功结果交付。
 
 ### 方案 B：调用生图/图像编辑模型做局部编辑
 
@@ -279,10 +282,15 @@ python "$SKILL_DIR/scripts/make_result.py" \
   --fields /app/work/result_fields.json \
   --status success \
   --notes "已按输入文本完成修正并核对" \
+  --require-verification \
+  --label-check /app/output/label_check.json \
+  --preservation-report /app/work/preservation_report.json \
+  --composite-report /app/work/composite_summary.json \
+  --strict \
   --out /app/output/result.json
 ```
 
-其中 `/app/work/result_fields.json` 是 Agent 根据 `output_contract` 填写的结果字段；脚本确保 `case_id` 存在、列出缺失字段，并自动补全可从输出目录确认的文件列表。**若 `output_contract` 明确规定了 `result.json` 的 schema、字段类型或嵌套结构，以合同为准先构造完整对象**；`make_result.py` 的自动补全只作兜底，不得覆盖或省略合同字段，必要时将合同字段写入 `result_fields.json` 并用 `--fields` 传入。无法确定的值写 `null` 或 `not_available` 并说明原因，不得编造。
+其中 `/app/work/result_fields.json` 是 Agent 根据 `output_contract` 填写的结果字段；脚本确保 `case_id` 存在、列出缺失字段，并自动补全可从输出目录确认的文件列表。**若 `output_contract` 明确规定了 `result.json` 的 schema、字段类型或嵌套结构，以合同为准先构造完整对象**；`make_result.py` 的自动补全只作兜底，不得覆盖或省略合同字段。JSON Schema 中只有 `required` 数组声明的字段为必填，`properties` 中的可选属性不会被误判为必填；脚本递归检查嵌套必填字段和常见类型。`--require-verification` 要求标签核对、框外像素保持和合成摘要全部通过，失败时结果状态改为 `failed` 并返回退出码 4；缺字段、缺文件或 Schema 校验失败时 `--strict` 返回退出码 3。无法确定的值写 `null` 或 `not_available` 并说明原因，不得编造。
 3. 最后检查：`result.json` 为合法 JSON；合同要求的文件都存在；输出不含账号、密码、令牌或 API Key；若某步骤失败，在 `result.json` 的 `status` / `notes` 中如实写明。
 
 ## 7. 参考资源
