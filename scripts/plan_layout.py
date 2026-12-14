@@ -319,11 +319,13 @@ def select_blocks(label, language, secondary_scale, order):
     if language == "bilingual":
         blocks = []
         known = {"zh": zh, "en": en}
+        ordered_langs = [lang for lang in order if known.get(lang)]
         for lang in order:
-            if known.get(lang):
-                blocks.append((lang, known[lang], 1.0 if lang == order[0] else secondary_scale))
-            else:
+            if not known.get(lang):
                 warnings.append(f"missing {lang} text for bilingual label {label.get('id')}")
+        for idx, lang in enumerate(ordered_langs):
+            # primary language keeps full size; secondary language is smaller
+            blocks.append((lang, known[lang], 1.0 if idx == 0 else secondary_scale))
         if not blocks and corrected:
             blocks.append(("bilingual", corrected, 1.0))
         elif not blocks and label.get("original"):
@@ -470,6 +472,7 @@ def plan_label(label, language, defaults):
         "gap_between_blocks_em": gap_between,
         "align": label.get("align", "center"),
         "valign": label.get("valign", "middle"),
+        "font": label.get("font"),
         "warnings": warnings,
     }
 
