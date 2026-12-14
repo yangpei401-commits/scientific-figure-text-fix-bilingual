@@ -63,11 +63,18 @@ python scripts/intake_case.py --case /input/case.json --input-dir /input --out /
 python scripts/plan_layout.py --brief /app/work/input_brief.json --layout-input /app/work/layout_input.json --out /app/work/layout_plan.json
 ```
 
-`layout_plan.json` 的每个标签会给出 `chosen_font_px`、`fits`、`action`（`keep` / `shrink` / `expand_or_move`）、各语言块的 `lines`、`font_px`、`width_px`、`height_px`。若 `fits=false`，应根据警告扩大可用空白或调整位置/字号，不要直接遮挡图形。
+`layout_plan.json` 的每个标签会给出 `chosen_font_px`、`fits`、`action`（`keep` / `shrink` / `expand_or_move`）、各语言块的 `lines`、`font_px`、`width_px`、`height_px`。若 `fits=false`，先尝试像素感知的安全扩展并重规划：
+
+```bash
+python scripts/analyze_layout.py --image /input/original.png --plan /app/work/layout_plan.json --out /app/work/layout_analysis.json --layout-input-out /app/work/layout_input_expanded.json
+python scripts/plan_layout.py --brief /app/work/input_brief.json --layout-input /app/work/layout_input_expanded.json --out /app/work/layout_plan.json
+```
+
+只采用 `fits_required=true` 且视觉确认不遮挡图形的推荐框；没有安全扩展时调整位置/字号，不要直接遮挡图形。
 
 ## 4. 局部合成
 
-`composite_labels.py` 可以直接读取 `layout_plan.json`（默认居中对齐），也可以读取自定义 `patches` JSON 来指定左对齐、文字颜色、背景等：
+`composite_labels.py` 可以直接读取 `layout_plan.json`（默认居中对齐），也可以读取自定义 `patches` JSON 来指定左对齐、文字颜色、字体变体、背景等。`background` 可选 `auto`、`solid`、`gradient`、`inpaint`、`transparent` 或 RGB；`font` 可写为 `{"family":"Arial","bold":true,"italic":false}`。
 
 ```json
 {
@@ -96,7 +103,13 @@ python scripts/composite_labels.py --image /input/original.png --plan /app/work/
 
 ## 5. 标签核对
 
-把最终图中实际读到的文字写入 `/app/work/rendered_labels.json`：
+有 Tesseract 与所需语言包时，可先生成原始 OCR 候选转写（不能代替视觉复核）：
+
+```bash
+python scripts/ocr_labels.py --image /app/output/figure_bilingual.png --brief /app/work/input_brief.json --plan /app/work/layout_plan.json --rendered-out /app/work/rendered_labels.json --report-out /app/work/ocr_report.json
+```
+
+没有 OCR 或语言包不全时人工转写。把最终图中实际读到的文字写入 `/app/work/rendered_labels.json`：
 
 ```json
 {
