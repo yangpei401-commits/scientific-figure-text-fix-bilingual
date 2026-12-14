@@ -29,11 +29,13 @@ done
 
 若仍找不到，用 `find /skills /app/submission -name intake_case.py` 定位，并把其上级目录作为 `$SKILL_DIR`。
 
+> 命令约定：下文统一写 `python`；若运行环境中只有 `python3`，请把命令中的 `python` 替换为 `python3`。脚本只依赖 Python 3 标准库（`composite_labels.py` 另需 Pillow，`verify_preservation.py` 另需 Pillow + NumPy）。
+
 ### 1.1 完整读取输入
 
 1. 读取 `/input/case.json`（这是本案例的权威输入）。若不存在，列出 `/input` 并读取其中的 JSON 文件。
 2. 读取 `/input/task.md`（若存在），提取案例特有的补充要求。
-3. 若存在 `environment/resources.yaml`（或 `/input/environment/resources.yaml`、`/app/environment/resources.yaml`），读取其中的可用生图工具、模型、字体、Python 依赖与运行限制。
+3. 检查可用工具与环境资源：读取 `environment/resources.yaml`（可能在 `/input/environment/`、`/app/environment/`、`/environment/` 或 `/app/work/environment/`），并检查系统提示/工具列表中名称或描述含 `image`、`generate`、`edit`、`inpaint`、`paint`、`生图`、`图像编辑` 的工具。记录：工具名、参数 schema、是否支持原图/参考图/mask、模型限制，以及本地是否可用 Pillow 与所需字体。
 4. 列出 `/input` 下所有文件，确认原图路径。
 
 ### 1.2 生成规范化输入摘要
@@ -60,7 +62,7 @@ python "$SKILL_DIR/scripts/intake_case.py" \
 - 原图文件路径、尺寸与格式；
 - 每个目标标签：`id`、所在位置/对应对象、原文、准确替换文本（及中文/英文对照）、字体/颜色要求；
 - `output_contract` 要求的全部输出文件路径和 `result.json` 字段；
-- 可用的生图/图像编辑工具及调用方式（从 `resources.yaml`、系统提示或工具列表确认）；
+- 可用的生图/图像编辑工具、调用方式与限制（从 `resources.yaml`、系统提示或工具列表确认）；本案例采用第 4 节方案 A/B/C 中的哪条路径及理由；
 - 缺失或互相冲突的信息（若有）。
 
 若输入冲突，优先级为：`case.json` 的 `output_contract` 与明确字段 > `task.md` 补充说明 > 本 Skill 的默认排版规则。无法从输入确定的科学文本不得猜测。
@@ -124,11 +126,15 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
 - **中文换行**：可在汉字间换行，但不得拆开数字、单位、公式和英文术语；行首不放 `，。、；：）》】` 等标点，行尾不放 `（《【` 等开括号。
 - **双语排版**：每个标签的中文和英文作为同一标签块上下排列，使用相同对齐锚点；次要语言字号约为主要的 85%–90%，行距约 1.2–1.35 倍；两块之间保持约 0.2–0.3 倍字号间距。中英文都要完整，不允许只保留其中一种。
 - **位置**：优先在旧标签原锚点（居中/左对齐/右对齐、基线）替换；新文字块与图形、其他文字之间保留至少 4–8 px（300 dpi）安全间距；必要时只移动该标签到邻近空白，不能改变箭头所指对象或图例对应关系。除非输入允许，不要新增指示线。
-- **字体**：使用输入指定的字体（若给出字体文件路径则直接加载）。未指定时匹配原图风格：无衬线英文用 Arial/Helvetica/DejaVu Sans，中文用 Noto Sans CJK SC / 思源黑体，衬线用 Times/DejaVu Serif + Noto Serif CJK SC / 思源宋体。渲染前确认字体覆盖 `₂ ₃ ⁻ ¹ ² ³ ° μ × ± − · Δ α β θ ≥ ≤ ≈ Å` 等字符，避免出现方框（tofu）。字体回退与符号细则见 `$SKILL_DIR/references/typography-rules.md`。
+- **字体**：使用输入指定的字体（若给出字体文件路径则直接加载；若给出字体名/字体族，`composite_labels.py` 会按常见字体目录与 matplotlib 字体库解析，例如 Arial、Times New Roman、SimSun、SimHei、Microsoft YaHei、Noto Sans CJK SC 等）。未指定时匹配原图风格：无衬线英文用 Arial/Helvetica/DejaVu Sans，中文用 Noto Sans CJK SC / 思源黑体，衬线用 Times/DejaVu Serif + Noto Serif CJK SC / 思源宋体。渲染前确认字体覆盖 `₂ ₃ ⁻ ¹ ² ³ ° μ × ± − · Δ α β θ ≥ ≤ ≈ Å` 等字符，避免出现方框（tofu）；若指定字体缺失，使用最接近的可用字体并在 `result.json` 的 `notes` 中记录实际字体。字体回退与符号细则见 `$SKILL_DIR/references/typography-rules.md`。
 
 ## 4. 执行局部改图
 
-总原则：**最小改动 + 非目标区域像素级保持**。按可用工具选择以下方案，优先级从高到低：
+总原则：**最小改动 + 非目标区域像素级保持**。先按第 1 步确认的工具选择路径：
+- 环境提供支持原图/参考图或 mask 的生图/图像编辑工具时，**调用该工具**对目标标签 bbox 做局部编辑（复杂背景修补优先用它），再用 `composite_labels.py` 或视觉核对保证文字逐字准确；
+- 背景简单且 Pillow 与合适字体可用时，直接用方案 A 做确定性合成，bbox 外像素与原文零漂移；
+- Pillow/字体不可用、字体风格无法匹配，或生图工具效果更好时，用方案 B，并在生成后将 bbox 外区域还原为原图像素（尺寸/对齐一致时）以保持非目标图形不变；
+- 两者结合用方案 C。无论选哪条路径，最终都必须实际生成输出图片并完成第 5 节核对。
 
 ### 方案 A：确定性局部合成（推荐，环境有 Pillow 与可用字体时）
 
@@ -241,7 +247,7 @@ python "$SKILL_DIR/scripts/make_result.py" \
   --out /app/output/result.json
 ```
 
-其中 `/app/work/result_fields.json` 是 Agent 根据 `output_contract` 填写的结果字段；脚本确保 `case_id` 存在、列出缺失字段，并自动补全可从输出目录确认的文件列表。无法确定的值写 `null` 或 `not_available` 并说明原因，不得编造。
+其中 `/app/work/result_fields.json` 是 Agent 根据 `output_contract` 填写的结果字段；脚本确保 `case_id` 存在、列出缺失字段，并自动补全可从输出目录确认的文件列表。**若 `output_contract` 明确规定了 `result.json` 的 schema、字段类型或嵌套结构，以合同为准先构造完整对象**；`make_result.py` 的自动补全只作兜底，不得覆盖或省略合同字段，必要时将合同字段写入 `result_fields.json` 并用 `--fields` 传入。无法确定的值写 `null` 或 `not_available` 并说明原因，不得编造。
 3. 最后检查：`result.json` 为合法 JSON；合同要求的文件都存在；输出不含账号、密码、令牌或 API Key；若某步骤失败，在 `result.json` 的 `status` / `notes` 中如实写明。
 
 ## 7. 参考资源
