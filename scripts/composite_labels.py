@@ -9,7 +9,8 @@ Input plan JSON:
     {
       "id": "L1",
       "bbox": [x0, y0, x1, y1],
-      "background": "auto" | "solid" | "inpaint" | [r,g,b] | "transparent",
+      "background": "auto" | "solid" | "gradient" | "inpaint" | [r,g,b] | "transparent",
+      "min_font_px": 8,
       "text_color": "auto" | [r,g,b],
       "align": "center" | "left" | "right",
       "valign": "middle" | "top" | "bottom",
@@ -23,7 +24,9 @@ Input plan JSON:
   ]
 }
 A patch may instead contain "blocks" from plan_layout.py; plan_layout.py output
-({"labels": [...]}) is also accepted directly.
+({"labels": [...]}) is also accepted directly. All lines share one scale factor;
+rotation affects only the text layer and never expands the requested bbox.
+Use --summary-out to write fitting diagnostics. Unresolvable overflow returns 2.
 """
 from __future__ import annotations
 
@@ -913,11 +916,15 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
         base_color = (0, 0, 0)
 
     layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
+    bg_draw = ImageDraw.Draw(layer)
     if bg_image is not None:
         layer.paste(bg_image.convert("RGBA"), (0, 0))
     elif bg is not None:
-        draw.rectangle([0, 0, bw, bh], fill=tuple(bg) + (255,))
+        bg_draw.rectangle([0, 0, bw, bh], fill=tuple(bg) + (255,))
+    # Text is measured and rotated on a separate transparent layer. The sampled
+    # background never rotates, and the final paste always stays inside bbox.
+    text_layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(text_layer)
 
     lines = flatten_lines(patch)
     padding = float(patch.get("padding", default_padding))
@@ -929,68 +936,110 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
         valign = "middle"
     spacing = float(patch.get("line_spacing", default_line_spacing))
 
-    prepared = []
     warnings = []
-    for ln in lines:
-        ln = dict(ln)
-        if "bold" not in ln and patch.get("bold") is not None:
-            ln["bold"] = patch.get("bold")
-        if "italic" not in ln and patch.get("italic") is not None:
-            ln["italic"] = patch.get("italic")
-        text = str(ln.get("text", ""))
-        if text == "":
-            prepared.append({"text": "", "segments": [], "size": 0, "height": 0, "line_height": 0, "fonts": []})
-            continue
-        bold, italic = font_request_style(ln)
-        primary = resolve_primary_font(ln, default_font)
-        fallbacks = fallback_candidates(primary, default_font, bold=bold, italic=italic)
-        size = ln.get("font_size") or ln.get("font_px")
-        if size is None:
-            size = patch.get("font_size", max(8.0, bh * 0.45))
-        size = float(size)
-        requested_size = size
-        lh = float(ln["line_height_px"]) if ln.get("line_height_px") else size * spacing
-        segs = build_segments(text, size, primary, fallbacks, bold=bold, italic=italic)
-        tw, asc, desc = measure_segments(draw, segs)
-        shrink_iters = 0
-        while tw > bw - 2 * padding and size > 5 and shrink_iters < 80:
-            size -= 1
-            if not ln.get("line_height_px"):
-                lh = size * spacing
+
+    def build_prepared(scale_factor):
+        """Build every line at one shared scale, preserving language size ratios."""
+        built = []
+        for original_ln in lines:
+            ln = dict(original_ln)
+            if "bold" not in ln and patch.get("bold") is not None:
+                ln["bold"] = patch.get("bold")
+            if "italic" not in ln and patch.get("italic") is not None:
+                ln["italic"] = patch.get("italic")
+            text = str(ln.get("text", ""))
+            if text == "":
+                built.append({"text": "", "segments": [], "size": 0, "requested_size": 0, "height": 0, "line_height": 0, "fonts": []})
+                continue
+            bold, italic = font_request_style(ln)
+            primary = resolve_primary_font(ln, default_font)
+            fallbacks = fallback_candidates(primary, default_font, bold=bold, italic=italic)
+            requested_size = ln.get("font_size") or ln.get("font_px")
+            if requested_size is None:
+                requested_size = patch.get("font_size", max(8.0, bh * 0.45))
+            requested_size = float(requested_size)
+            size = max(5.0, requested_size * scale_factor)
+            if ln.get("line_height_px"):
+                lh = max(1.0, float(ln["line_height_px"]) * scale_factor)
             else:
-                lh = min(lh, size * spacing)
+                lh = size * spacing
             segs = build_segments(text, size, primary, fallbacks, bold=bold, italic=italic)
             tw, asc, desc = measure_segments(draw, segs)
-            shrink_iters += 1
-        if size < requested_size - 0.01:
-            warnings.append(f"shrunk '{text[:24]}' from {requested_size:.1f}px to {size:.1f}px to fit width {bw}px")
-        th = asc + desc
-        lh = max(lh, th + 1)
-        fonts_used = []
-        for s in segs:
-            name = os.path.basename(str(s["path"])) if s["path"] else "PIL-default"
-            if name not in fonts_used:
-                fonts_used.append(name)
-        prepared.append({
-            "text": text,
-            "segments": segs,
-            "size": size,
-            "width": tw,
-            "height": th,
-            "ascent": asc,
-            "line_height": lh,
-            "fonts": fonts_used,
-            "bold": bold,
-            "italic": italic,
-            "color": tuple(int(c) for c in (ln.get("color") or base_color)[:3]),
-        })
+            th = asc + desc
+            lh = max(lh, th + 1)
+            fonts_used = []
+            for s in segs:
+                name = os.path.basename(str(s["path"])) if s["path"] else "PIL-default"
+                if name not in fonts_used:
+                    fonts_used.append(name)
+            built.append({
+                "text": text,
+                "segments": segs,
+                "size": size,
+                "requested_size": requested_size,
+                "width": tw,
+                "height": th,
+                "ascent": asc,
+                "line_height": lh,
+                "fonts": fonts_used,
+                "bold": bold,
+                "italic": italic,
+                "color": tuple(int(c) for c in (ln.get("color") or base_color)[:3]),
+            })
+        return built
 
+    available_w = max(0.0, bw - 2 * padding)
+    available_h = max(0.0, bh - 2 * padding)
+    initial = build_prepared(1.0)
+    initial_w = max((p["width"] for p in initial if p["segments"]), default=0.0)
+    initial_h = sum(p["line_height"] for p in initial)
+    width_scale = available_w / initial_w if initial_w > 0 else 1.0
+    height_scale = available_h / initial_h if initial_h > 0 else 1.0
+    target_scale = min(1.0, width_scale, height_scale)
+    max_requested = max((p.get("requested_size", 0) for p in initial), default=0.0)
+    min_font = float(patch.get("min_font_px", 5.0) or 5.0)
+    min_scale = min(1.0, max(0.05, min_font / max_requested)) if max_requested > 0 else 1.0
+    scale_factor = max(min_scale, target_scale) if target_scale < 1.0 else 1.0
+
+    prepared = initial
+    # Font rasterization rounds pixel sizes; iterate the shared scale to account
+    # for real glyph metrics instead of independently shrinking individual lines.
+    for _ in range(8):
+        prepared = build_prepared(scale_factor)
+        max_width = max((p["width"] for p in prepared if p["segments"]), default=0.0)
+        total_h = sum(p["line_height"] for p in prepared)
+        if max_width <= available_w + 0.5 and total_h <= available_h + 0.5:
+            break
+        factors = []
+        if max_width > available_w + 0.5 and max_width > 0:
+            factors.append(available_w / max_width)
+        if total_h > available_h + 0.5 and total_h > 0:
+            factors.append(available_h / total_h)
+        factor = min(factors) if factors else 0.95
+        next_scale = scale_factor * min(0.98, factor)
+        if next_scale >= scale_factor:
+            next_scale = scale_factor * 0.95
+        if next_scale < min_scale:
+            if abs(scale_factor - min_scale) < 1e-9:
+                break
+            next_scale = min_scale
+        scale_factor = next_scale
+
+    max_width = max((p["width"] for p in prepared if p["segments"]), default=0.0)
     total_h = sum(p["line_height"] for p in prepared)
-    if total_h > bh - 2 * padding + 1e-6:
+    overflow_width = max(0.0, max_width - available_w)
+    overflow_height = max(0.0, total_h - available_h)
+    fits = available_w > 0 and available_h > 0 and overflow_width <= 0.5 and overflow_height <= 0.5
+    if scale_factor < 0.999:
+        warnings.append(f"uniformly scaled all label lines by {scale_factor:.3f} while preserving their font-size ratios")
+    if not fits:
         warnings.append(
-            f"text block height {total_h:.1f}px exceeds box height {bh}px (padding {padding}); "
-            "lines may be clipped - expand the bbox, reduce font size, or move the label to free space"
+            f"label does not fit at minimum scale {min_scale:.3f}: "
+            f"width overflow {overflow_width:.1f}px, height overflow {overflow_height:.1f}px; "
+            "expand/replan the bbox instead of delivering clipped text"
         )
+    elif total_h > available_h + 1e-6:
+        warnings.append("text block is at the available-height boundary; inspect line spacing visually")
     if valign == "top":
         y_cursor = padding
     elif valign == "bottom":
@@ -1029,14 +1078,29 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
         y_cursor += p["line_height"]
 
     rotation = float(patch.get("rotation", patch.get("angle", 0)) or 0)
+    rotation_clipped = False
     if rotation % 360 != 0:
-        layer = layer.rotate(rotation, resample=Image.BICUBIC, expand=True)
-        ox = int(round(x0 + bw / 2.0 - layer.width / 2.0))
-        oy = int(round(y0 + bh / 2.0 - layer.height / 2.0))
-        paste_box = [ox, oy, ox + layer.width, oy + layer.height]
-    else:
-        ox, oy = x0, y0
-        paste_box = [x0, y0, x1, y1]
+        # Detect text clipping without ever expanding the edited image region.
+        expanded_alpha = text_layer.getchannel("A").rotate(rotation, resample=Image.BICUBIC, expand=True)
+        content_box = expanded_alpha.getbbox()
+        if content_box:
+            off_x = (bw - expanded_alpha.width) / 2.0
+            off_y = (bh - expanded_alpha.height) / 2.0
+            rotated_content = [
+                off_x + content_box[0], off_y + content_box[1],
+                off_x + content_box[2], off_y + content_box[3],
+            ]
+            rotation_clipped = (
+                rotated_content[0] < -0.5 or rotated_content[1] < -0.5
+                or rotated_content[2] > bw + 0.5 or rotated_content[3] > bh + 0.5
+            )
+        text_layer = text_layer.rotate(rotation, resample=Image.BICUBIC, expand=False)
+        if rotation_clipped:
+            fits = False
+            warnings.append("rotated text would extend beyond the requested bbox; enlarge/replan the label box")
+    layer.alpha_composite(text_layer, (0, 0))
+    ox, oy = x0, y0
+    paste_box = [x0, y0, x1, y1]
 
     base_rgba = base_img.convert("RGBA")
     src_box = [0, 0, layer.width, layer.height]
@@ -1058,12 +1122,21 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
         "id": patch.get("id"),
         "bbox_requested": [x0, y0, x1, y1],
         "bbox_modified": paste_box,
+        "fits": bool(fits),
+        "scale_factor": round(float(scale_factor), 5),
+        "content_width_px": round(float(max_width), 3),
+        "content_height_px": round(float(total_h), 3),
+        "overflow": {
+            "width_px": round(float(overflow_width), 3),
+            "height_px": round(float(overflow_height), 3),
+            "rotation_clipped": bool(rotation_clipped),
+        },
         "background_rgb": list(bg) if bg else None,
         "background_detail": bg_detail,
         "background_ring_stats": bg_stats,
         "text_color_rgb": list(base_color),
         "fonts": sorted(used_fonts),
-        "lines": [{"text": p["text"], "font_px": round(p["size"], 2), "line_height_px": round(p["line_height"], 2), "fonts": p["fonts"], "bold": p.get("bold", False), "italic": p.get("italic", False)} for p in prepared if p["text"]],
+        "lines": [{"text": p["text"], "requested_font_px": round(p.get("requested_size", 0), 2), "font_px": round(p["size"], 2), "line_height_px": round(p["line_height"], 2), "fonts": p["fonts"], "bold": p.get("bold", False), "italic": p.get("italic", False)} for p in prepared if p["text"]],
         "warnings": warnings,
     }
 
@@ -1073,6 +1146,7 @@ def main():
     ap.add_argument("--image", required=True, help="Original image path")
     ap.add_argument("--plan", required=True, help="Patch plan JSON or plan_layout.py output")
     ap.add_argument("--out", required=True, help="Output image path")
+    ap.add_argument("--summary-out", default=None, help="Write machine-readable compositing diagnostics JSON")
     ap.add_argument("--font", default=None, help="Default font file path")
     ap.add_argument("--padding", type=float, default=4.0)
     ap.add_argument("--line-spacing", type=float, default=1.25)
@@ -1101,6 +1175,7 @@ def main():
                 "valign": lab.get("valign", "middle"),
                 "line_spacing": lab.get("line_spacing", args.line_spacing),
                 "font": lab.get("font"),
+                "min_font_px": lab.get("min_font_px"),
                 "bold": lab.get("bold", False),
                 "italic": lab.get("italic", False),
                 "blocks": lab.get("blocks", []),
@@ -1138,10 +1213,16 @@ def main():
         "output": str(out_path.resolve()),
         "original_size": list(original_size),
         "output_size": list(out_img.size),
+        "all_passed": bool(reports) and all(bool(rep.get("fits")) for rep in reports),
+        "failed_patches": [rep.get("id") for rep in reports if not rep.get("fits")],
         "patches": reports,
     }
+    if args.summary_out:
+        summary_path = Path(args.summary_out)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0
+    return 0 if summary["all_passed"] else 2
 
 
 if __name__ == "__main__":
