@@ -26,16 +26,23 @@ LANG_KEYS = {
     "outputlanguage", "targetlanguage", "requiredlanguage", "language",
     "languageversion", "langversion", "outputlang", "targetlang", "lang",
     "requiredoutputlanguage", "outputlanguages", "targetlanguages",
+    "outputversion", "targetversion", "languageversionrequired",
+    "requiredlanguageversion", "languagerequirement", "outputlanguageversion",
+    "targetlanguageversion", "requiredoutputlang", "bilingualrequired",
+    "languageversions", "targetlanguageversions",
 }
 IMAGE_KEYS = {
     "inputimage", "inputimages", "sourceimage", "originalimage", "image",
     "imagepath", "figure", "figurepath", "figures", "images", "originalfigure",
-    "inputimagepath", "sourceimagepath", "targetimage",
+    "inputimagepath", "sourceimagepath", "targetimage", "originalimagepath",
+    "imagefile", "plotimage", "inputfigure", "originalfigurepath",
 }
 LABEL_CONTAINER_KEYS = {
     "labels", "targetlabels", "textlabels", "annotations", "replacements",
     "edits", "corrections", "labelmap", "textfixes", "targets", "items",
-    "textcorrections", "labelfixes", "editslist",
+    "textcorrections", "labelfixes", "editslist", "textupdates", "labelupdates",
+    "labeledits", "labelcorrections", "bilingualtable", "bilingualpairs",
+    "correctiontable", "labeltable", "targetlabelslist",
 }
 CONTRACT_KEYS = {
     "outputcontract", "outputs", "outputfiles", "requiredoutputs",
@@ -51,16 +58,18 @@ LABEL_ID_KEYS = {"id", "labelid", "name", "key", "targetid", "labelkey"}
 ORIGINAL_KEYS = {
     "original", "originaltext", "old", "oldtext", "wrong", "wrongtext",
     "current", "currenttext", "sourcetext", "source", "from", "text", "label",
-    "before", "currentlabel",
+    "before", "currentlabel", "oldlabel", "wronglabel", "currentlabeltext",
+    "aswritten", "incorrect", "incorrecttext",
 }
 CORRECTED_KEYS = {
     "corrected", "correctedtext", "correction", "replacement",
     "replacementtext", "new", "newtext", "targettext", "correct",
     "correcttext", "fixed", "fixedtext", "to", "after", "replacementlabel",
+    "newlabel", "correctedlabel", "targetlabel", "fixedlabel", "accuratetext",
 }
-ZH_KEYS = {"zh", "zhtext", "chinese", "chinesetext", "cn", "cntext", "zhcn", "zhcn", "中文"}
+ZH_KEYS = {"zh", "zhtext", "chinese", "chinesetext", "cn", "cntext", "zhcn", "中文"}
 EN_KEYS = {"en", "entext", "english", "englishtext", "englishus", "英文"}
-BBOX_KEYS = {"bbox", "box", "boundingbox", "region", "rect", "rectangle", "position", "coordinates", "xyxy", "bboxxyxy"}
+BBOX_KEYS = {"bbox", "box", "boundingbox", "region", "rect", "rectangle", "position", "coordinates", "xyxy", "bboxxyxy", "boxxyxy", "rectxywh", "boxxywh"}
 OBJECT_KEYS = {
     "object", "targetobject", "description", "locationdescription", "where",
     "note", "location", "anchorobject", "target", "semanticlocation",
@@ -424,6 +433,16 @@ def main():
     for lab in labels:
         if lab["original"] is None and lab["corrected"] is None and not (lab["zh"] or lab["en"]):
             warnings.append(f"label {lab['id']} has no text fields")
+        b = lab.get("bbox")
+        if isinstance(b, list) and len(b) == 4 and all(isinstance(x, (int, float)) for x in b):
+            if all(0 <= x <= 1 for x in b) and any(0 < x < 1 for x in b):
+                warnings.append(
+                    f"label {lab['id']}: bbox {b} looks normalized (0-1); convert to pixel coordinates before layout/compositing"
+                )
+            elif b[2] < b[0] or b[3] < b[1]:
+                warnings.append(
+                    f"label {lab['id']}: bbox {b} has reversed coordinates; scripts will sort them, verify it matches the intended region"
+                )
 
     # images
     images = collect_images(case, args.input_dir)
