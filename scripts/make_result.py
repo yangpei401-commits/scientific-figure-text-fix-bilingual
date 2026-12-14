@@ -3,7 +3,9 @@
 
 Reads required result fields and required output files from output_contract
 using tolerant key matching, merges agent-supplied fields, fills known fields
-from actual files, and reports anything still missing. Standard library only.
+from actual files, and reports anything still missing. JSON Schema properties
+remain optional unless listed in required. Nested schemas and optional hard
+verification gates are supported. Standard library only.
 """
 from __future__ import annotations
 
@@ -83,11 +85,9 @@ def collect_required_fields(obj, out=None):
                     for x in req:
                         if isinstance(x, str) and not looks_like_path(x):
                             out.append(x)
-                props = v.get("properties")
-                if isinstance(props, dict):
-                    for pk in props.keys():
-                        if IDENT_RE.match(str(pk)) and not looks_like_path(str(pk)):
-                            out.append(str(pk))
+                # JSON Schema `properties` describes allowed fields; only the
+                # `required` array makes a field mandatory. Optional properties
+                # must not be promoted to required delivery fields.
                 for subk in ("schema", "result_schema", "items"):
                     if subk in v and isinstance(v[subk], dict):
                         collect_required_fields(v[subk], out)
@@ -146,6 +146,115 @@ def collect_required_outputs(obj, out=None):
             seen.add(x)
             dedup.append(x)
     return dedup
+
+
+def iter_result_schemas(obj):
+    """Yield JSON Schema objects explicitly attached to result.json contracts."""
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            nk = norm_key(key)
+            if nk in SCHEMA_KEYS and isinstance(value, dict):
+                yield value
+            elif isinstance(value, (dict, list)):
+                yield from iter_result_schemas(value)
+    elif isinstance(obj, list):
+        for item in obj:
+            yield from iter_result_schemas(item)
+
+
+def validate_json_schema(schema, value, path="$", errors=None):
+    """Small dependency-free validator for required fields and common JSON types."""
+    if errors is None:
+        errors = []
+    if not isinstance(schema, dict):
+        return errors
+    expected = schema.get("type")
+    if expected:
+        expected_types = expected if isinstance(expected, list) else [expected]
+        checks = {
+            "object": lambda v: isinstance(v, dict),
+            "array": lambda v: isinstance(v, list),
+            "string": lambda v: isinstance(v, str),
+            "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+            "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+            "boolean": lambda v: isinstance(v, bool),
+            "null": lambda v: v is None,
+        }
+        known = [checks[t] for t in expected_types if t in checks]
+        if known and not any(check(value) for check in known):
+            errors.append(f"{path}: expected type {expected_types}, got {type(value).__name__}")
+            return errors
+    if isinstance(value, dict):
+        required = schema.get("required", [])
+        if isinstance(required, list):
+            for key in required:
+                if isinstance(key, str) and key not in value:
+                    errors.append(f"{path}: missing required nested field '{key}'")
+        properties = schema.get("properties", {})
+        if isinstance(properties, dict):
+            for key, subschema in properties.items():
+                if key in value:
+                    validate_json_schema(subschema, value[key], f"{path}.{key}", errors)
+    elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for index, item in enumerate(value):
+            validate_json_schema(schema["items"], item, f"{path}[{index}]", errors)
+    return errors
+
+
+def first_report_path(explicit, candidates):
+    if explicit:
+        return Path(explicit)
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_file():
+            return path
+    return Path(candidates[0]) if candidates else None
+
+
+def check_verification_reports(args, output_dir, label_check_path):
+    """Return hard-gate errors and the exact reports used."""
+    if not args.require_verification:
+        return [], {}
+    work_dir = output_dir.parent / "work"
+    label_candidates = [output_dir / label_check_path] if label_check_path else []
+    label_path = first_report_path(args.label_check, label_candidates)
+    preservation_path = first_report_path(args.preservation_report, [
+        output_dir / "preservation_report.json", work_dir / "preservation_report.json",
+    ])
+    composite_path = first_report_path(args.composite_report, [
+        output_dir / "composite_summary.json", work_dir / "composite_summary.json",
+    ])
+    reports = {
+        "label_check": str(label_path) if label_path else None,
+        "preservation": str(preservation_path) if preservation_path else None,
+        "composite": str(composite_path) if composite_path else None,
+    }
+    errors = []
+    loaded = {}
+    for name, path in (("label_check", label_path), ("preservation", preservation_path), ("composite", composite_path)):
+        if path is None or not path.is_file():
+            errors.append(f"{name}: required report is missing")
+            continue
+        try:
+            loaded[name] = json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            errors.append(f"{name}: cannot read {path}: {exc}")
+    if "label_check" in loaded:
+        data = loaded["label_check"]
+        passed = data.get("all_passed") if isinstance(data, dict) else False
+        if passed is None and isinstance(data, dict):
+            passed = (data.get("summary") or {}).get("all_passed")
+        if passed is not True:
+            errors.append("label_check: labels are incomplete or do not match the supplied text")
+    if "preservation" in loaded:
+        if loaded["preservation"].get("passed") is not True:
+            errors.append("preservation: pixels outside the declared edit boxes changed")
+    if "composite" in loaded:
+        data = loaded["composite"]
+        failed = [p.get("id") for p in data.get("patches", []) if p.get("fits") is not True]
+        if data.get("all_passed") is not True or failed:
+            errors.append(f"composite: label fitting/rotation checks failed for {failed or 'unknown patches'}")
+    return errors, reports
 
 
 def list_output_files(output_dir: Path):
@@ -207,7 +316,11 @@ def main():
     ap.add_argument("--status", default="success", choices=["success", "partial", "blocked", "failed"])
     ap.add_argument("--notes", default="")
     ap.add_argument("--out", default=None)
-    ap.add_argument("--strict", action="store_true", help="Exit 3 if required fields/files are missing")
+    ap.add_argument("--strict", action="store_true", help="Exit 3 if required fields/files or schema validation fail")
+    ap.add_argument("--require-verification", action="store_true", help="Require passing label, preservation and composite reports; exit 4 on failure")
+    ap.add_argument("--label-check", default=None, help="Path to label_check.json")
+    ap.add_argument("--preservation-report", default=None, help="Path to preservation_report.json")
+    ap.add_argument("--composite-report", default=None, help="Path to composite_summary.json")
     args = ap.parse_args()
 
     brief = json.loads(Path(args.brief).read_text(encoding="utf-8"))
@@ -244,11 +357,14 @@ def main():
                 label_check_candidates.append(f)
     label_check_path = label_check_candidates[0] if label_check_candidates else None
 
+    verification_errors, verification_reports = check_verification_reports(args, output_dir, label_check_path)
+    effective_status = "failed" if verification_errors and args.status == "success" else args.status
+
     context = {
         "files": files,
         "label_check_path": label_check_path,
         "notes": args.notes,
-        "status": args.status,
+        "status": effective_status,
         "language": brief.get("target_language", "unknown"),
         "language_raw": brief.get("language_raw"),
         "case_id": brief.get("case_id"),
@@ -275,7 +391,20 @@ def main():
     if args.notes and "notes" not in fields:
         result["notes"] = args.notes
     if "status" not in fields:
-        result["status"] = args.status
+        result["status"] = effective_status
+
+    # Validate the assembled object against every explicitly declared result schema.
+    schema_errors = []
+    for schema in iter_result_schemas(contract):
+        validate_json_schema(schema, result, "$", schema_errors)
+    if schema_errors:
+        result["_schema_errors"] = schema_errors
+        if result.get("status") == "success":
+            result["status"] = "failed"
+    if verification_errors:
+        result["_verification_errors"] = verification_errors
+        result["_verification_reports"] = verification_reports
+        result["status"] = "failed"
 
     # Missing required field check
     missing_fields = [name for name in required_fields if name not in result or result.get(name) in (None, "")]
@@ -318,13 +447,24 @@ def main():
         "required_outputs": required_outputs,
         "missing_required_fields": missing_fields,
         "missing_required_outputs": missing_outputs,
+        "schema_errors": schema_errors,
+        "verification_errors": verification_errors,
+        "verification_reports": verification_reports,
         "result_fields_present": sorted(result.keys()),
         "warnings": brief.get("warnings", []),
-        "notes": "Fill any missing required fields with actual values via --fields and re-run before final delivery."
-        if (missing_fields or missing_outputs) else "All detected required fields and output files are present.",
+        "notes": "Verification reports failed or are missing; inspect _verification_errors."
+        if verification_errors else (
+            "Result schema validation failed; inspect _schema_errors."
+            if schema_errors else (
+                "Fill any missing required fields with actual values via --fields and re-run before final delivery."
+                if (missing_fields or missing_outputs) else "All detected required fields, schemas, outputs and requested verification checks are satisfied."
+            )
+        ),
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    if args.strict and (missing_fields or missing_outputs):
+    if verification_errors:
+        return 4
+    if args.strict and (missing_fields or missing_outputs or schema_errors):
         return 3
     return 0
 
