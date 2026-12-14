@@ -116,7 +116,7 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
   --out /app/work/layout_plan.json
 ```
 
-（也可用 `--text "..." --language bilingual --width 260 --height 96 --base-font 22` 单标签试算。）
+（也可用 `--text "..." --language bilingual --width 260 --height 96 --base-font 22` 单标签试算。默认双语顺序为中文在上、英文在下；若输入明确要求相反顺序，可加 `--bilingual-order en,zh`。）
 
 排版判断规则：
 
