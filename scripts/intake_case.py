@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import struct
 import sys
 from pathlib import Path
 
@@ -367,6 +368,66 @@ def collect_images(case, input_dir):
     return out
 
 
+def resolve_image_file(item, input_dir, case_path):
+    """Resolve an input image against cwd, input dir, then the case file dir."""
+    raw = Path(str(item))
+    candidates = []
+    if not raw.is_absolute():
+        if input_dir:
+            candidates.append(Path(input_dir) / raw)
+        candidates.append(case_path.parent / raw)
+    candidates.append(raw)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def probe_image_size(path):
+    """Read common image dimensions without making Pillow a required dependency."""
+    try:
+        with Path(path).open("rb") as handle:
+            header = handle.read(32)
+            if header.startswith(b"\x89PNG\r\n\x1a\n") and len(header) >= 24:
+                return list(struct.unpack(">II", header[16:24]))
+            if header[:6] in (b"GIF87a", b"GIF89a") and len(header) >= 10:
+                return list(struct.unpack("<HH", header[6:10]))
+            if header.startswith(b"BM") and len(header) >= 26:
+                return [struct.unpack("<i", header[18:22])[0], abs(struct.unpack("<i", header[22:26])[0])]
+            if header.startswith(b"\xff\xd8"):
+                handle.seek(2)
+                while True:
+                    prefix = handle.read(1)
+                    if not prefix:
+                        break
+                    if prefix != b"\xff":
+                        continue
+                    marker = handle.read(1)
+                    while marker == b"\xff":
+                        marker = handle.read(1)
+                    if not marker or marker in (b"\xd8", b"\xd9"):
+                        continue
+                    length_bytes = handle.read(2)
+                    if len(length_bytes) != 2:
+                        break
+                    length = struct.unpack(">H", length_bytes)[0]
+                    if marker[0] in {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}:
+                        data = handle.read(5)
+                        if len(data) == 5:
+                            height, width = struct.unpack(">HH", data[1:5])
+                            return [width, height]
+                        break
+                    handle.seek(max(0, length - 2), 1)
+    except Exception:
+        pass
+    try:
+        from PIL import Image
+        with Image.open(path) as img:
+            return [int(img.width), int(img.height)]
+    except Exception:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--case", default="/input/case.json", help="Path to case.json")
@@ -436,18 +497,55 @@ def main():
         b = lab.get("bbox")
         if isinstance(b, list) and len(b) == 4 and all(isinstance(x, (int, float)) for x in b):
             if all(0 <= x <= 1 for x in b) and any(0 < x < 1 for x in b):
-                warnings.append(
-                    f"label {lab['id']}: bbox {b} looks normalized (0-1); convert to pixel coordinates before layout/compositing"
-                )
+                lab["_normalized_bbox_candidate"] = True
             elif b[2] < b[0] or b[3] < b[1]:
                 warnings.append(
                     f"label {lab['id']}: bbox {b} has reversed coordinates; scripts will sort them, verify it matches the intended region"
                 )
 
-    # images
+    # images and image-space coordinate normalization
     images = collect_images(case, args.input_dir)
     if not images:
         warnings.append("no input image path detected and no image file found in input dir")
+    image_dimensions = {}
+    primary_image = None
+    primary_size = None
+    for item in images:
+        resolved = resolve_image_file(item, args.input_dir, case_path)
+        if not resolved:
+            continue
+        size = probe_image_size(resolved)
+        if size and size[0] > 0 and size[1] > 0:
+            image_dimensions[str(item)] = {"path": str(resolved.resolve()), "size": size}
+            if primary_size is None:
+                primary_image = resolved
+                primary_size = size
+    bbox_transformations = []
+    for lab in labels:
+        normalized = lab.pop("_normalized_bbox_candidate", False)
+        if not normalized:
+            continue
+        b = lab.get("bbox")
+        if primary_size:
+            original = [float(v) for v in b]
+            width, height = primary_size
+            lab["bbox_normalized"] = original
+            lab["bbox"] = [
+                round(original[0] * width, 3), round(original[1] * height, 3),
+                round(original[2] * width, 3), round(original[3] * height, 3),
+            ]
+            lab["bbox_coordinate_format"] = "pixel_xyxy"
+            transformation = {
+                "label_id": lab["id"], "from": "normalized_xyxy", "to": "pixel_xyxy",
+                "image": str(primary_image.resolve()), "image_size": primary_size,
+                "original_bbox": original, "converted_bbox": lab["bbox"],
+            }
+            bbox_transformations.append(transformation)
+        else:
+            warnings.append(
+                f"label {lab['id']}: bbox {b} looks normalized (0-1), but no readable image dimensions were found; "
+                "convert to pixel coordinates before layout/compositing"
+            )
 
     # output contract
     contract = None
@@ -485,6 +583,8 @@ def main():
         "language_raw": language_raw,
         "language_source": language_source,
         "input_images": images,
+        "image_dimensions": image_dimensions,
+        "bbox_transformations": bbox_transformations,
         "labels": labels,
         "output_contract": contract,
         "output_contract_source": contract_source,
@@ -513,6 +613,8 @@ def main():
             for l in labels
         ],
         "input_images": images,
+        "image_dimensions": image_dimensions,
+        "bbox_transformations": bbox_transformations,
         "output_contract_source": contract_source,
         "warnings": warnings,
     }
