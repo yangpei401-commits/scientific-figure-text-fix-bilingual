@@ -118,6 +118,22 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
 
 （也可用 `--text "..." --language bilingual --width 260 --height 96 --base-font 22` 单标签试算。默认双语顺序为中文在上、英文在下；若输入明确要求相反顺序，可加 `--bilingual-order en,zh`。）
 
+若任一标签 `fits=false`、`action=expand_or_move`，或视觉检查发现扩展会碰到图形，运行像素感知分析（Pillow + NumPy）：
+
+```bash
+python "$SKILL_DIR/scripts/analyze_layout.py" \
+  --image /input/original.png \
+  --plan /app/work/layout_plan.json \
+  --out /app/work/layout_analysis.json \
+  --layout-input-out /app/work/layout_input_expanded.json
+python "$SKILL_DIR/scripts/plan_layout.py" \
+  --brief /app/work/input_brief.json \
+  --layout-input /app/work/layout_input_expanded.json \
+  --out /app/work/layout_plan.json
+```
+
+`analyze_layout.py` 沿四个方向逐步扫描新增像素，避开非背景图形和其他标签框，输出各方向安全扩展量、推荐 bbox、碰撞/墨水像素比例与备选方案。只采用 `fits_required=true` 且视觉复核安全的推荐框；若仍不满足，按警告移位或缩字，不得强行覆盖图形。分析假设原 bbox 已完整包围旧标签；归一化坐标须先转像素。该分析是保守的像素启发式，不替代视觉判断。
+
 排版判断规则：
 
 - **先扩展后缩字**：若标签周围有安全空白，可沿空白方向适度扩大文字框；否则在框内均匀缩小字号。不要为了保持原字号而遮挡图形。
@@ -126,7 +142,7 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
 - **中文换行**：可在汉字间换行，但不得拆开数字、单位、公式和英文术语；行首不放 `，。、；：）》】` 等标点，行尾不放 `（《【` 等开括号。
 - **双语排版**：每个标签的中文和英文作为同一标签块上下排列，使用相同对齐锚点；次要语言字号约为主要的 85%–90%，行距约 1.2–1.35 倍；两块之间保持约 0.2–0.3 倍字号间距。中英文都要完整，不允许只保留其中一种。
 - **位置**：优先在旧标签原锚点（居中/左对齐/右对齐、基线）替换；新文字块与图形、其他文字之间保留至少 4–8 px（300 dpi）安全间距；必要时只移动该标签到邻近空白，不能改变箭头所指对象或图例对应关系。除非输入允许，不要新增指示线。
-- **字体**：使用输入指定的字体（若给出字体文件路径则直接加载；若给出字体名/字体族，`composite_labels.py` 会按常见字体目录与 matplotlib 字体库解析，例如 Arial、Times New Roman、SimSun、SimHei、Microsoft YaHei、Noto Sans CJK SC 等）。未指定时匹配原图风格：无衬线英文用 Arial/Helvetica/DejaVu Sans，中文用 Noto Sans CJK SC / 思源黑体，衬线用 Times/DejaVu Serif + Noto Serif CJK SC / 思源宋体。渲染前确认字体覆盖 `₂ ₃ ⁻ ¹ ² ³ ° μ × ± − · Δ α β θ ≥ ≤ ≈ Å` 等字符，避免出现方框（tofu）；若指定字体缺失，使用最接近的可用字体并在 `result.json` 的 `notes` 中记录实际字体。字体回退与符号细则见 `$SKILL_DIR/references/typography-rules.md`。
+- **字体**：使用输入指定的字体（若给出字体文件路径则直接加载；若给出字体名/字体族，`composite_labels.py` 会按常见字体目录与 matplotlib 字体库解析，例如 Arial、Times New Roman、SimSun、SimHei、Microsoft YaHei、Noto Sans CJK SC 等）。`bold`、`italic`、`weight`、`style` 会映射到 Arial、Times、Calibri、Verdana、Segoe UI、微软雅黑等相应粗体/斜体/粗斜体文件；不可用变体回退时在摘要和结果说明中记录。未指定时匹配原图风格：无衬线英文用 Arial/Helvetica/DejaVu Sans，中文用 Noto Sans CJK SC / 思源黑体，衬线用 Times/DejaVu Serif + Noto Serif CJK SC / 思源宋体。渲染前确认字体覆盖 `₂ ₃ ⁻ ¹ ² ³ ° μ × ± − · Δ α β θ ≥ ≤ ≈ Å` 等字符，避免出现方框（tofu）；若指定字体缺失，使用最接近的可用字体并在 `result.json` 的 `notes` 中记录实际字体。字体回退与符号细则见 `$SKILL_DIR/references/typography-rules.md`。
 
 ## 4. 执行局部改图
 
@@ -138,9 +154,15 @@ python "$SKILL_DIR/scripts/plan_layout.py" \
 
 ### 方案 A：确定性局部合成（推荐，环境有 Pillow 与可用字体时）
 
-1. 仅清除目标标签原像素所在的小区域：用区域四周采样背景色填充，或对区域做局部修补（inpaint/blur），不触碰区域外像素；复杂背景优先使用图像编辑模型的 mask 修补。
-2. 用 `$SKILL_DIR/scripts/composite_labels.py` 按 `layout_plan.json` 的换行与字号把准确 Unicode 文本绘制回原图；该脚本只修改给定 bbox 区域，其余像素原样保留。脚本会按字符逐个做字形回退（例如中文用 CJK 字体，`₂`、`⁻`、`μ` 等符号回退到覆盖该字符的字体），并在摘要中列出实际使用的字体。
-3. 若背景复杂导致纯色填充明显，可只用生成模型修补该 bbox，再把修补后的 bbox 贴回原图（避免整图重绘漂移）；或者在修补后的图上以 `"background": "transparent"` 只叠加文字。
+1. 仅清除目标标签原像素所在的小区域，不触碰区域外像素。`background` 支持：
+   - `solid` / 显式 RGB：均匀背景使用四周采样中位数或指定颜色；
+   - `gradient`：从四边界插值，适合平滑渐变；
+   - `inpaint`：仅在 bbox 内做 Laplace 扩散修补，适合较复杂低对比背景，大幅区域自动降采样求解；
+   - `auto`：均匀背景纯色填充，平滑低对比背景四边界插值，中等复杂低对比背景扩散；高对比曲线/文字交界处保守使用纯色，避免颜色渗入标签；
+   - `transparent`：背景已由其他工具修补时仅叠加文字。
+   可用 `--background solid|gradient|inpaint|...` 统一覆盖。摘要记录选择的方法、环带统计和迭代信息。插值/扩散仍是近似，复杂线条穿过旧文字时优先生成模型 mask 修补，并检查矩形痕迹和颜色渗出。
+2. 用 `$SKILL_DIR/scripts/composite_labels.py` 按 `layout_plan.json` 的换行与字号把准确 Unicode 文本绘制回原图；该脚本只修改给定 bbox 区域，其余像素原样保留。脚本会按字符逐个做字形回退（例如中文用 CJK 字体，`₂`、`⁻`、`μ` 等符号回退到覆盖该字符的字体），按 `bold`/`italic` 选择对应字体变体，并在摘要中列出实际字体、样式和裁剪风险。
+3. 若本地修补仍有可见矩形、模糊或背景不连续，只用生成模型修补该 bbox，再把修补后的 bbox 贴回原图（避免整图重绘漂移）；或者在修补后的图上以 `"background": "transparent"` 只叠加文字。
 
 `composite_labels.py` 的输入补丁格式示例：
 
@@ -201,6 +223,19 @@ python "$SKILL_DIR/scripts/composite_labels.py" \
 }
 ```
 
+可选 OCR 预填（环境有 Tesseract 和所需语言包时）：先运行 `tesseract --list-langs` 确认 `eng`，中文还需 `chi_sim` 或 `chi_tra`，然后：
+
+```bash
+python "$SKILL_DIR/scripts/ocr_labels.py" \
+  --image /app/output/figure_edited.png \
+  --brief /app/work/input_brief.json \
+  --plan /app/work/layout_plan.json \
+  --rendered-out /app/work/rendered_labels.json \
+  --report-out /app/work/ocr_report.json
+```
+
+OCR 输出是原始候选转写，不自动纠错。逐标签放大图片核对并修正**转写文件**中的识别错误；不要为了匹配 OCR 而改动输入给定的目标文本。度数符号、上下标、希腊字母和中英混排尤其容易误识别。语言包缺失、OCR 不可用或失败时改为人工转写，并在报告中说明，不能声称 OCR 已验证。
+
 2. **运行核对脚本**：
 
 ```bash
@@ -258,7 +293,9 @@ python "$SKILL_DIR/scripts/make_result.py" \
 - `references/examples.md`：端到端调用示例与 JSON 片段。
 - `scripts/intake_case.py`：读取并规范化输入。
 - `scripts/plan_layout.py`：估算文本宽度、选择字号与换行方案。
-- `scripts/composite_labels.py`：确定性局部文字合成（需 Pillow）。
+- `scripts/analyze_layout.py`：像素感知的安全扩展、碰撞检查与重规划输入（需 Pillow + NumPy）。
+- `scripts/composite_labels.py`：局部文字合成、字体变体、背景插值/扩散修补（需 Pillow，NumPy 可选）。
+- `scripts/ocr_labels.py`：可选 Tesseract 原始转写，不自动纠错（需 OCR 语言包）。
 - `scripts/check_labels.py`：逐标签核对文字与语言版本。
 - `scripts/verify_preservation.py`：比较目标区域外像素变化（需 Pillow + NumPy）。
 - `scripts/make_result.py`：生成/校验 `result.json` 字段。
