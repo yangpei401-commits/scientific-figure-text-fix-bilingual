@@ -9,7 +9,7 @@ Input plan JSON:
     {
       "id": "L1",
       "bbox": [x0, y0, x1, y1],
-      "background": "auto" | [r,g,b] | "transparent",
+      "background": "auto" | "solid" | "inpaint" | [r,g,b] | "transparent",
       "text_color": "auto" | [r,g,b],
       "align": "center" | "left" | "right",
       "valign": "middle" | "top" | "bottom",
@@ -17,7 +17,7 @@ Input plan JSON:
       "padding": 4,
       "rotation": 0,
       "lines": [
-        {"text": "exact text", "font_size": 24, "font_path": null, "lang": "zh", "bold": false}
+        {"text": "exact text", "font_size": 24, "font_path": null, "lang": "zh", "bold": false, "italic": false}
       ]
     }
   ]
@@ -97,6 +97,20 @@ BOLD_LATIN_CANDIDATES = [
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
     "DejaVuSans-Bold.ttf",
+]
+
+ITALIC_LATIN_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Italic.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Italic.ttf",
+    "C:/Windows/Fonts/ariali.ttf",
+    "DejaVuSans-Italic.ttf",
+]
+
+BOLD_ITALIC_LATIN_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldItalic.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-BoldItalic.ttf",
+    "C:/Windows/Fonts/arialbi.ttf",
+    "DejaVuSans-BoldItalic.ttf",
 ]
 
 SYMBOL_FONT_CANDIDATES = [
@@ -204,47 +218,174 @@ def _font_files():
     return files
 
 
-def find_font_by_name(name):
-    """Resolve a font family name or path to a usable font file path."""
+FONT_VARIANT_FILES = {
+    "arial": {
+        "bold": ["C:/Windows/Fonts/arialbd.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial_Bold.ttf"],
+        "italic": ["C:/Windows/Fonts/ariali.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial_Italic.ttf"],
+        "bold_italic": ["C:/Windows/Fonts/arialbi.ttf", "/usr/share/fonts/truetype/msttcorefonts/Arial_Bold_Italic.ttf"],
+    },
+    "times new roman": {
+        "bold": ["C:/Windows/Fonts/timesbd.ttf", "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman_Bold.ttf"],
+        "italic": ["C:/Windows/Fonts/timesi.ttf", "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman_Italic.ttf"],
+        "bold_italic": ["C:/Windows/Fonts/timesbi.ttf", "/usr/share/fonts/truetype/msttcorefonts/Times_New_Roman_Bold_Italic.ttf"],
+    },
+    "times": {
+        "bold": ["C:/Windows/Fonts/timesbd.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"],
+        "italic": ["C:/Windows/Fonts/timesi.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"],
+        "bold_italic": ["C:/Windows/Fonts/timesbi.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf"],
+    },
+    "calibri": {
+        "bold": ["C:/Windows/Fonts/calibrib.ttf"],
+        "italic": ["C:/Windows/Fonts/calibrii.ttf"],
+        "bold_italic": ["C:/Windows/Fonts/calibriz.ttf"],
+    },
+    "verdana": {
+        "bold": ["C:/Windows/Fonts/verdanab.ttf"],
+        "italic": ["C:/Windows/Fonts/verdanai.ttf"],
+        "bold_italic": ["C:/Windows/Fonts/verdanaz.ttf"],
+    },
+    "segoe ui": {
+        "bold": ["C:/Windows/Fonts/segoeuib.ttf"],
+        "italic": ["C:/Windows/Fonts/segoeuii.ttf"],
+        "bold_italic": ["C:/Windows/Fonts/segoeuiz.ttf"],
+    },
+    "microsoft yahei": {
+        "bold": ["C:/Windows/Fonts/msyhbd.ttc"],
+        "italic": ["C:/Windows/Fonts/msyh.ttc"],
+        "bold_italic": ["C:/Windows/Fonts/msyhbd.ttc"],
+    },
+    "微软雅黑": {
+        "bold": ["C:/Windows/Fonts/msyhbd.ttc"],
+        "italic": ["C:/Windows/Fonts/msyh.ttc"],
+        "bold_italic": ["C:/Windows/Fonts/msyhbd.ttc"],
+    },
+    "dejavu sans": {
+        "bold": ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "DejaVuSans-Bold.ttf"],
+        "italic": ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Italic.ttf", "DejaVuSans-Italic.ttf"],
+        "bold_italic": ["/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldItalic.ttf", "DejaVuSans-BoldItalic.ttf"],
+    },
+}
+
+
+def _variant_key(bold=False, italic=False):
+    if bold and italic:
+        return "bold_italic"
+    if bold:
+        return "bold"
+    if italic:
+        return "italic"
+    return "regular"
+
+
+def font_request_style(line):
+    """Read bold/italic from line keys and nested font requirement objects."""
+    bold = bool(line.get("bold", False))
+    italic = bool(line.get("italic", False))
+    weight = line.get("weight")
+    if isinstance(weight, (int, float)) and weight >= 600:
+        bold = True
+    if isinstance(weight, str) and weight.lower() in ("bold", "semibold", "demibold", "heavy", "black"):
+        bold = True
+    for key in ("font", "font_requirement", "font_spec"):
+        spec = line.get(key)
+        if isinstance(spec, dict):
+            lower = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in spec.items()}
+            if lower.get("bold") is not None:
+                bold = bool(lower["bold"])
+            if lower.get("italic") is not None:
+                italic = bool(lower["italic"])
+            w = lower.get("weight") or lower.get("fontweight")
+            if isinstance(w, (int, float)) and w >= 600:
+                bold = True
+            if isinstance(w, str) and w.lower() in ("bold", "semibold", "demibold", "heavy", "black"):
+                bold = True
+            style = str(lower.get("style") or lower.get("fontstyle") or "").lower()
+            if "italic" in style or "oblique" in style:
+                italic = True
+            if "bold" in style:
+                bold = True
+    style = str(line.get("font_style") or line.get("style") or "").lower()
+    if "italic" in style or "oblique" in style:
+        italic = True
+    if "bold" in style:
+        bold = True
+    return bold, italic
+
+
+def find_font_by_name(name, bold=False, italic=False):
+    """Resolve a font family/path, honoring requested bold/italic variants."""
     if not name or not isinstance(name, str):
         return None
     name = name.strip()
     if is_usable_font_path(name):
         return name
     key = name.lower()
+    variant = _variant_key(bold, italic)
+    if variant != "regular":
+        paths = FONT_VARIANT_FILES.get(key, {}).get(variant, [])
+        hit = first_existing(paths)
+        if hit:
+            return hit
     if key in COMMON_FONT_NAME_MAP:
         hit = first_existing(COMMON_FONT_NAME_MAP[key])
         if hit:
             return hit
     try:
         import matplotlib.font_manager as fm
-        # exact family match first, then partial match; never accept the default fallback
-        for entry in fm.fontManager.ttflist:
-            if entry.name.lower() == key and is_usable_font_path(entry.fname):
-                return entry.fname
-        for entry in fm.fontManager.ttflist:
-            if key in entry.name.lower() and is_usable_font_path(entry.fname):
+        entries = [e for e in fm.fontManager.ttflist if e.name.lower() == key]
+        if not entries:
+            entries = [e for e in fm.fontManager.ttflist if key in e.name.lower()]
+
+        def style_score(entry):
+            ebold = str(entry.weight).lower() in ("bold", "heavy", "black") or (isinstance(entry.weight, (int, float)) and entry.weight >= 600)
+            eitalic = str(entry.style).lower() in ("italic", "oblique")
+            score = 0
+            if ebold == bool(bold):
+                score += 2
+            if eitalic == bool(italic):
+                score += 2
+            return score
+
+        for entry in sorted(entries, key=style_score, reverse=True):
+            if is_usable_font_path(entry.fname):
                 return entry.fname
     except Exception:
         pass
-    # heuristic: match tokens against installed font file names
+    # Match family tokens and, when requested, style tokens in installed filenames.
     tokens = [t for t in re.split(r"[^a-z0-9]+", key) if t]
     if tokens:
+        candidates = []
         for p in _font_files():
             low = os.path.basename(p).lower()
             if all(tok in low for tok in tokens) and is_usable_font_path(p):
-                return p
-    # style hints when exact name is unavailable (check CJK hints before generic sans)
-    if any(t in key for t in ("cjk", "hei", "yahei", "pingfang", "song", "noto sans cjk", "noto serif cjk", "宋", "黑", "思源")):
+                is_bold = any(t in low for t in ("bold", "bd", "heavy", "black"))
+                is_italic = any(t in low for t in ("italic", "oblique", "slanted")) or bool(re.search(r"(?:^|[^a-z])i\.(?:ttf|otf|ttc)$", low))
+                score = int(is_bold == bool(bold)) + int(is_italic == bool(italic))
+                candidates.append((score, p))
+        for _, p in sorted(candidates, key=lambda item: item[0], reverse=True):
+            return p
+    # Family unavailable: choose a readable variant with the requested style.
+    cjk_hint = any(t in key for t in ("cjk", "hei", "yahei", "pingfang", "song", "noto sans cjk", "noto serif cjk", "宋", "黑", "思源"))
+    if cjk_hint:
+        if bold:
+            hit = first_existing(BOLD_CJK_CANDIDATES)
+            if hit:
+                return hit
         return first_existing(CJK_FONT_CANDIDATES)
     if any(t in key for t in ("serif", "times", "roman")):
         return first_existing(SERIF_FONT_CANDIDATES)
+    if bold and italic:
+        return first_existing(BOLD_ITALIC_LATIN_CANDIDATES + BOLD_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES)
+    if bold:
+        return first_existing(BOLD_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES)
+    if italic:
+        return first_existing(ITALIC_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES)
     if any(t in key for t in ("sans", "arial", "helvetica", "calibri", "verdana", "segoe")):
         return first_existing(LATIN_FONT_CANDIDATES)
     return None
 
 
-def parse_font_spec(spec):
+def parse_font_spec(spec, bold=False, italic=False):
     """Return candidate font file paths for a string/dict font requirement."""
     out = []
     if not spec:
@@ -253,24 +394,23 @@ def parse_font_spec(spec):
         lower = {re.sub(r"[^a-z0-9]", "", str(k).lower()): v for k, v in spec.items()}
         for k in ("fontpath", "path", "file", "filename", "src"):
             if isinstance(lower.get(k), str):
-                hit = find_font_by_name(lower[k])
+                hit = find_font_by_name(lower[k], bold=bold, italic=italic)
                 if hit and hit not in out:
                     out.append(hit)
         for k in ("family", "fontfamily", "name", "fontname", "font", "typeface"):
             if isinstance(lower.get(k), str):
-                hit = find_font_by_name(lower[k])
+                hit = find_font_by_name(lower[k], bold=bold, italic=italic)
                 if hit and hit not in out:
                     out.append(hit)
         return out
     if isinstance(spec, str):
         # A requirement string may include a font name plus size, e.g. "Arial 8 pt"
-        hit = find_font_by_name(spec)
+        hit = find_font_by_name(spec, bold=bold, italic=italic)
         if hit:
             out.append(hit)
         else:
-            # strip size tokens and retry
             cleaned = re.sub(r"\d+(?:\.\d+)?\s*(?:pt|px)?", "", spec, flags=re.I).strip(" ,;-")
-            hit = find_font_by_name(cleaned)
+            hit = find_font_by_name(cleaned, bold=bold, italic=italic)
             if hit:
                 out.append(hit)
     return out
@@ -322,29 +462,37 @@ def first_existing(paths):
 
 
 def resolve_primary_font(line, default_font=None):
-    """Choose the primary font before per-character fallback."""
+    """Choose the primary font and requested bold/italic variant."""
     text = line.get("text", "")
+    bold, italic = font_request_style(line)
     # Explicit font path / family / requirement always wins when resolvable.
     for key in ("font_path", "font_family", "font_name", "font", "font_requirement", "typeface"):
         if line.get(key):
-            for p in parse_font_spec(line.get(key)):
+            for p in parse_font_spec(line.get(key), bold=bold, italic=italic):
                 if is_usable_font_path(p):
                     return p
     cjk = has_cjk(text) or str(line.get("lang", "")).lower() in ("zh", "bilingual")
     style = str(line.get("font_style") or "").lower()
     base = [default_font] if default_font else []
-    if "serif" in style:
-        cand = base + (CJK_FONT_CANDIDATES if cjk else SERIF_FONT_CANDIDATES + CJK_FONT_CANDIDATES)
-    elif line.get("bold"):
-        cand = base + (BOLD_CJK_CANDIDATES + CJK_FONT_CANDIDATES if cjk else BOLD_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES + CJK_FONT_CANDIDATES)
+    if cjk:
+        cand = base + (BOLD_CJK_CANDIDATES if bold else []) + CJK_FONT_CANDIDATES + LATIN_FONT_CANDIDATES
+    elif "serif" in style:
+        cand = base + SERIF_FONT_CANDIDATES + CJK_FONT_CANDIDATES
+    elif bold and italic:
+        cand = base + BOLD_ITALIC_LATIN_CANDIDATES + BOLD_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES + CJK_FONT_CANDIDATES
+    elif bold:
+        cand = base + BOLD_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES + CJK_FONT_CANDIDATES
+    elif italic:
+        cand = base + ITALIC_LATIN_CANDIDATES + LATIN_FONT_CANDIDATES + CJK_FONT_CANDIDATES
     else:
-        cand = base + (CJK_FONT_CANDIDATES + LATIN_FONT_CANDIDATES if cjk else LATIN_FONT_CANDIDATES + SERIF_FONT_CANDIDATES + CJK_FONT_CANDIDATES)
+        cand = base + LATIN_FONT_CANDIDATES + SERIF_FONT_CANDIDATES + CJK_FONT_CANDIDATES
     return first_existing(cand)
 
 
-def fallback_candidates(primary, default_font=None):
+def fallback_candidates(primary, default_font=None, bold=False, italic=False):
+    variant = BOLD_ITALIC_LATIN_CANDIDATES if bold and italic else (BOLD_LATIN_CANDIDATES if bold else (ITALIC_LATIN_CANDIDATES if italic else []))
     cands = []
-    for p in [primary, default_font] + _matplotlib_dejavu_paths() + SYMBOL_FONT_CANDIDATES + LATIN_FONT_CANDIDATES + SERIF_FONT_CANDIDATES + CJK_FONT_CANDIDATES:
+    for p in [primary, default_font] + variant + _matplotlib_dejavu_paths() + SYMBOL_FONT_CANDIDATES + LATIN_FONT_CANDIDATES + SERIF_FONT_CANDIDATES + CJK_FONT_CANDIDATES:
         if p and p not in cands and is_usable_font_path(p):
             cands.append(p)
     return cands
@@ -420,7 +568,7 @@ def get_font(path, size, bold=False):
     return font
 
 
-def build_segments(text, size, primary, fallbacks, bold=False):
+def build_segments(text, size, primary, fallbacks, bold=False, italic=False):
     """Split text into runs sharing a font that contains each glyph."""
     path_list = [primary] + [p for p in fallbacks if p != primary]
     segs = []
@@ -440,6 +588,8 @@ def build_segments(text, size, primary, fallbacks, bold=False):
             segs.append({"text": ch, "path": chosen})
     for s in segs:
         s["font"] = get_font(s["path"], size, bold=bold)
+        s["bold"] = bool(bold)
+        s["italic"] = bool(italic)
     return segs
 
 
@@ -541,6 +691,147 @@ def sample_text_color(img, bbox, bg):
     return tuple(chans)
 
 
+def ring_background_stats(img, bbox, ring=6):
+    """Measure color variation around a label to choose solid fill vs inpaint."""
+    import statistics
+    x0, y0, x1, y1 = bbox
+    W, H = img.size
+    rgb = img.convert("RGB")
+    pts = []
+    for x in range(max(0, x0 - ring), min(W, x1 + ring)):
+        for y in (y0 - ring, y0 - max(1, ring // 2), y1 + max(1, ring // 2), y1 + ring):
+            if 0 <= y < H:
+                pts.append(rgb.getpixel((x, y)))
+    for y in range(max(0, y0 - ring), min(H, y1 + ring)):
+        for x in (x0 - ring, x0 - max(1, ring // 2), x1 + max(1, ring // 2), x1 + ring):
+            if 0 <= x < W:
+                pts.append(rgb.getpixel((x, y)))
+    if not pts:
+        return {"samples": 0, "channel_std": 0.0, "luminance_range": 0.0, "complex": False}
+    channel_std = max((statistics.pstdev(p[c] for p in pts) for c in range(3)), default=0.0)
+    lums = [0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2] for p in pts]
+    lum_range = max(lums) - min(lums)
+    # A uniform white/colored ring stays solid; text, curves or gradients trigger inpaint.
+    complex_bg = channel_std > 7.0 or lum_range > 42.0
+    high_contrast = lum_range > 100.0
+    return {
+        "samples": len(pts),
+        "channel_std": round(float(channel_std), 3),
+        "luminance_range": round(float(lum_range), 3),
+        "complex": bool(complex_bg),
+        "high_contrast_edge": bool(high_contrast),
+    }
+
+
+def gradient_inpaint_background(img, bbox, ring=8):
+    """Pure-Pillow fallback: interpolate colors from all four outside edges."""
+    rgb = img.convert("RGB")
+    x0, y0, x1, y1 = bbox
+    W, H = rgb.size
+    bw, bh = x1 - x0, y1 - y0
+    out = Image.new("RGB", (bw, bh))
+    px = out.load()
+
+    def clamped_pixel(x, y):
+        return rgb.getpixel((max(0, min(W - 1, x)), max(0, min(H - 1, y))))
+
+    for yy in range(bh):
+        fy = (yy + 0.5) / max(1, bh)
+        for xx in range(bw):
+            fx = (xx + 0.5) / max(1, bw)
+            x, y = x0 + xx, y0 + yy
+            top = clamped_pixel(x, y0 - ring)
+            bottom = clamped_pixel(x, y1 + ring - 1)
+            left = clamped_pixel(x0 - ring, y)
+            right = clamped_pixel(x1 + ring - 1, y)
+            vals = []
+            for c in range(3):
+                vertical = top[c] * (1.0 - fy) + bottom[c] * fy
+                horizontal = left[c] * (1.0 - fx) + right[c] * fx
+                vals.append(int(round(0.5 * vertical + 0.5 * horizontal)))
+            px[xx, yy] = tuple(max(0, min(255, v)) for v in vals)
+    return out, {"method": "four-edge-gradient", "iterations": 0}
+
+
+def harmonic_inpaint_background(img, bbox, ring=8, max_dimension=320):
+    """Inpaint only the bbox by iterative discrete Laplace diffusion from its ring.
+
+    NumPy accelerates the solver. Large boxes are solved at reduced resolution
+    and resized back; all pixels outside the requested bbox remain untouched.
+    """
+    try:
+        import numpy as np
+    except Exception:
+        return gradient_inpaint_background(img, bbox, ring=ring)
+
+    rgb = img.convert("RGB")
+    x0, y0, x1, y1 = bbox
+    W, H = rgb.size
+    ex0, ey0 = max(0, x0 - ring), max(0, y0 - ring)
+    ex1, ey1 = min(W, x1 + ring), min(H, y1 + ring)
+    crop = rgb.crop((ex0, ey0, ex1, ey1))
+    ew, eh = crop.size
+    inner = [x0 - ex0, y0 - ey0, x1 - ex0, y1 - ey0]
+    if ew < 1 or eh < 1 or inner[2] <= inner[0] or inner[3] <= inner[1]:
+        return rgb.crop((x0, y0, x1, y1)), {"method": "harmonic", "iterations": 0, "warning": "empty inpaint region"}
+
+    scale = min(1.0, float(max_dimension) / max(ew, eh))
+    work_img = crop
+    if scale < 1.0:
+        sw, sh = max(2, int(round(ew * scale))), max(2, int(round(eh * scale)))
+        work_img = crop.resize((sw, sh), Image.BILINEAR)
+        si = [
+            max(0, min(sw - 1, int(round(inner[0] * scale)))),
+            max(0, min(sh - 1, int(round(inner[1] * scale)))),
+            max(1, min(sw, int(round(inner[2] * scale)))),
+            max(1, min(sh, int(round(inner[3] * scale)))),
+        ]
+    else:
+        sw, sh = ew, eh
+        si = inner
+    arr = np.asarray(work_img).astype(np.float32)
+    mask = np.zeros((sh, sw), dtype=bool)
+    mask[si[1]:si[3], si[0]:si[2]] = True
+    known = arr[~mask]
+    fill = np.median(known, axis=0) if known.size else np.array([255, 255, 255], dtype=np.float32)
+    work = arr.copy()
+    work[mask] = fill
+    fixed = arr.copy()
+    ih, iw = si[3] - si[1], si[2] - si[0]
+    max_iter = min(2400, max(160, 4 * (iw + ih)))
+    min_iter = min(max_iter, max(60, iw + ih))
+    iterations = 0
+    for it in range(max_iter):
+        total = np.zeros_like(work)
+        count = np.zeros((sh, sw, 1), dtype=np.float32)
+        total[1:, :, :] += work[:-1, :, :]
+        count[1:, :, :] += 1
+        total[:-1, :, :] += work[1:, :, :]
+        count[:-1, :, :] += 1
+        total[:, 1:, :] += work[:, :-1, :]
+        count[:, 1:, :] += 1
+        total[:, :-1, :] += work[:, 1:, :]
+        count[:, :-1, :] += 1
+        avg = total / np.maximum(count, 1.0)
+        delta = float(np.abs(avg[mask] - work[mask]).max()) if mask.any() else 0.0
+        work[mask] = avg[mask]
+        work[~mask] = fixed[~mask]
+        iterations = it + 1
+        if it + 1 >= min_iter and delta < 0.02:
+            break
+    solved = Image.fromarray(np.clip(work, 0, 255).astype(np.uint8), "RGB")
+    if scale < 1.0:
+        solved = solved.resize((ew, eh), Image.BICUBIC)
+    patch_img = solved.crop(tuple(inner))
+    return patch_img, {
+        "method": "harmonic-laplace",
+        "iterations": iterations,
+        "solver_size": [sw, sh],
+        "output_size": [x1 - x0, y1 - y0],
+        "downscaled": bool(scale < 1.0),
+    }
+
+
 def flatten_lines(patch):
     inherited_font = patch.get("font") or patch.get("font_path") or patch.get("font_family")
     if patch.get("lines"):
@@ -580,14 +871,38 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
     x0, y0, x1, y1 = parse_bbox(patch.get("bbox"), base_img.size)
     bw, bh = x1 - x0, y1 - y0
     bg_spec = patch.get("background", "auto")
+    bg = sample_ring_color(base_img.convert("RGB"), [x0, y0, x1, y1])
+    bg_image = None
+    bg_detail = {"method": "solid"}
+    bg_stats = None
     if isinstance(bg_spec, str) and bg_spec.lower() in ("none", "transparent"):
         bg = None
-    elif isinstance(bg_spec, str) and bg_spec.lower() == "auto":
-        bg = sample_ring_color(base_img.convert("RGB"), [x0, y0, x1, y1])
+        bg_detail = {"method": "transparent"}
+    elif isinstance(bg_spec, str) and bg_spec.lower() in ("auto", "smart", "smart_auto"):
+        bg_stats = ring_background_stats(base_img, [x0, y0, x1, y1])
+        if bg_stats["complex"] and not bg_stats.get("high_contrast_edge"):
+            if bg_stats["luminance_range"] < 60.0:
+                bg_image, bg_detail = gradient_inpaint_background(base_img, [x0, y0, x1, y1])
+                bg_detail["reason"] = "smooth low-contrast background"
+            else:
+                bg_image, bg_detail = harmonic_inpaint_background(base_img, [x0, y0, x1, y1])
+                bg_detail["reason"] = "moderate-complexity background"
+        else:
+            bg_detail = {
+                "method": "solid-auto",
+                "reason": "high-contrast graphic near bbox; conservative fill avoids color bleeding"
+                if bg_stats.get("high_contrast_edge") else "uniform background",
+            }
+    elif isinstance(bg_spec, str) and bg_spec.lower() in ("inpaint", "harmonic", "diffusion"):
+        bg_stats = ring_background_stats(base_img, [x0, y0, x1, y1])
+        bg_image, bg_detail = harmonic_inpaint_background(base_img, [x0, y0, x1, y1])
+    elif isinstance(bg_spec, str) and bg_spec.lower() in ("gradient", "interpolate"):
+        bg_stats = ring_background_stats(base_img, [x0, y0, x1, y1])
+        bg_image, bg_detail = gradient_inpaint_background(base_img, [x0, y0, x1, y1])
     elif isinstance(bg_spec, (list, tuple)) and len(bg_spec) >= 3:
         bg = tuple(int(c) for c in bg_spec[:3])
-    else:
-        bg = sample_ring_color(base_img.convert("RGB"), [x0, y0, x1, y1])
+        bg_detail = {"method": "explicit-solid"}
+    # "solid" and unknown values retain the sampled solid-color behavior.
 
     color_spec = patch.get("text_color", patch.get("color", "auto"))
     if isinstance(color_spec, str) and color_spec.lower() == "auto":
@@ -599,7 +914,9 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
 
     layer = Image.new("RGBA", (bw, bh), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
-    if bg is not None:
+    if bg_image is not None:
+        layer.paste(bg_image.convert("RGBA"), (0, 0))
+    elif bg is not None:
         draw.rectangle([0, 0, bw, bh], fill=tuple(bg) + (255,))
 
     lines = flatten_lines(patch)
@@ -615,19 +932,25 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
     prepared = []
     warnings = []
     for ln in lines:
+        ln = dict(ln)
+        if "bold" not in ln and patch.get("bold") is not None:
+            ln["bold"] = patch.get("bold")
+        if "italic" not in ln and patch.get("italic") is not None:
+            ln["italic"] = patch.get("italic")
         text = str(ln.get("text", ""))
         if text == "":
             prepared.append({"text": "", "segments": [], "size": 0, "height": 0, "line_height": 0, "fonts": []})
             continue
+        bold, italic = font_request_style(ln)
         primary = resolve_primary_font(ln, default_font)
-        fallbacks = fallback_candidates(primary, default_font)
+        fallbacks = fallback_candidates(primary, default_font, bold=bold, italic=italic)
         size = ln.get("font_size") or ln.get("font_px")
         if size is None:
             size = patch.get("font_size", max(8.0, bh * 0.45))
         size = float(size)
         requested_size = size
         lh = float(ln["line_height_px"]) if ln.get("line_height_px") else size * spacing
-        segs = build_segments(text, size, primary, fallbacks, bold=bool(ln.get("bold")))
+        segs = build_segments(text, size, primary, fallbacks, bold=bold, italic=italic)
         tw, asc, desc = measure_segments(draw, segs)
         shrink_iters = 0
         while tw > bw - 2 * padding and size > 5 and shrink_iters < 80:
@@ -636,7 +959,7 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
                 lh = size * spacing
             else:
                 lh = min(lh, size * spacing)
-            segs = build_segments(text, size, primary, fallbacks, bold=bool(ln.get("bold")))
+            segs = build_segments(text, size, primary, fallbacks, bold=bold, italic=italic)
             tw, asc, desc = measure_segments(draw, segs)
             shrink_iters += 1
         if size < requested_size - 0.01:
@@ -657,6 +980,8 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
             "ascent": asc,
             "line_height": lh,
             "fonts": fonts_used,
+            "bold": bold,
+            "italic": italic,
             "color": tuple(int(c) for c in (ln.get("color") or base_color)[:3]),
         })
 
@@ -734,9 +1059,11 @@ def draw_patch(base_img, patch, default_font, default_padding, default_line_spac
         "bbox_requested": [x0, y0, x1, y1],
         "bbox_modified": paste_box,
         "background_rgb": list(bg) if bg else None,
+        "background_detail": bg_detail,
+        "background_ring_stats": bg_stats,
         "text_color_rgb": list(base_color),
         "fonts": sorted(used_fonts),
-        "lines": [{"text": p["text"], "font_px": round(p["size"], 2), "line_height_px": round(p["line_height"], 2), "fonts": p["fonts"]} for p in prepared if p["text"]],
+        "lines": [{"text": p["text"], "font_px": round(p["size"], 2), "line_height_px": round(p["line_height"], 2), "fonts": p["fonts"], "bold": p.get("bold", False), "italic": p.get("italic", False)} for p in prepared if p["text"]],
         "warnings": warnings,
     }
 
@@ -749,6 +1076,8 @@ def main():
     ap.add_argument("--font", default=None, help="Default font file path")
     ap.add_argument("--padding", type=float, default=4.0)
     ap.add_argument("--line-spacing", type=float, default=1.25)
+    ap.add_argument("--background", choices=["auto", "solid", "inpaint", "gradient", "transparent"], default=None,
+                    help="Override background handling for every patch (default: patch-specific auto)")
     args = ap.parse_args()
 
     img = Image.open(args.image)
@@ -772,6 +1101,8 @@ def main():
                 "valign": lab.get("valign", "middle"),
                 "line_spacing": lab.get("line_spacing", args.line_spacing),
                 "font": lab.get("font"),
+                "bold": lab.get("bold", False),
+                "italic": lab.get("italic", False),
                 "blocks": lab.get("blocks", []),
             })
     if not isinstance(patches, list):
@@ -781,6 +1112,9 @@ def main():
     current = img.convert("RGBA") if original_mode == "RGBA" else img.convert("RGB")
     reports = []
     for patch in patches:
+        if args.background:
+            patch = dict(patch)
+            patch["background"] = args.background
         current, rep = draw_patch(current, patch, args.font, args.padding, args.line_spacing)
         reports.append(rep)
 
