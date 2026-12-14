@@ -22,8 +22,8 @@
 - **`references/examples.md`**：给出从输入、布局规划、局部合成、标签核对到 `result.json` 的完整调用示例与 JSON 片段。
 - **`scripts/intake_case.py`**：仅用标准库读取并规范化 `case.json`，尽量识别 `case_id`、目标语言、原图、标签（原文/正确文本/中英对照/位置/字体）和 `output_contract`，输出 `input_brief.json` 并列出警告。
 - **`scripts/plan_layout.py`**：基于字符类别的 em 宽度估算，尝试不同字号并做动态规划换行，输出每个标签的 `chosen_font_px`、`fits`、`action`（`keep` / `shrink` / `expand_or_move`）以及每个语言块的行数与宽高；中英文分别遵循词边界/汉字边界和不可拆分科学单元规则。
-- **`scripts/composite_labels.py`**：在给定 bbox 内清除旧文字并绘制准确 Unicode 文本，bbox 外像素保持不变；支持自动采样背景色与文字色、自动缩小、对齐、旋转、从 `layout_plan.json` 直接读取布局，并通过 `fontTools` 做逐字符字体回退（CJK 字符与 `₂`、`⁻`、`μ` 等符号可使用不同字体），避免缺字方框。
-- **`scripts/check_labels.py`**：将实际渲染文字与 `input_brief.json` 逐标签、逐语言比较（Unicode NFC，忽略换行造成的空白差异），检查缺失语言、多余语言、旧错字残留与必需科学符号，输出 `label_check.json` 并以退出码区分通过/失败。
+- **`scripts/composite_labels.py`**：在给定 bbox 内清除旧文字并绘制准确 Unicode 文本，bbox 外像素保持不变；支持自动采样背景色与文字色、自动缩小、对齐、旋转、从 `layout_plan.json` 直接读取布局并继承其中记录的字体要求；可按输入给出的字体名/字体族解析可用字体文件（如 Arial、Times New Roman、SimSun、SimHei、Microsoft YaHei、Noto Sans CJK SC 等），并通过 `fontTools` 做逐字符字体回退（CJK 字符与 `₂`、`⁻`、`μ` 等符号可使用不同字体），避免缺字方框；当文本块高度超出 bbox 时会在摘要中给出裁剪风险警告。
+- **`scripts/check_labels.py`**：将实际渲染文字与 `input_brief.json` 逐标签、逐语言比较（Unicode NFC，忽略换行造成的空白差异），检查缺失语言、多余语言、旧错字残留与必需科学符号，并兼容把双语写成单个合并字符串的转写格式；输出 `label_check.json` 并以退出码区分通过/失败。
 - **`scripts/verify_preservation.py`**：使用 Pillow + NumPy 比较原图与改后图在目标 bbox 外的像素变化比例，辅助验证非目标图形保持不变。
 - **`scripts/make_result.py`**：从 `output_contract` 递归识别必需的 `result.json` 字段与必需输出文件，合并调用者字段并检查缺失项，确保包含 `case_id`。
 
@@ -39,6 +39,7 @@
    - `composite_labels.py` 只在 3 个目标 bbox 内修改图片；首次测试发现 Arial 与微软雅黑缺少 `₂`、`⁻` 字形导致方框，加入逐字符字体回退（回退到 DejaVu Sans）后重新生成并人工查看图片：中文、英文、上下标与单位均完整显示，无方框，原曲线与红点未被改动。
    - `verify_preservation.py` 对改后图报告：尺寸一致；目标框外 207,600 像素中变化 0 像素（0.0%），目标框内 5,178 像素发生变化（14.5%），判定通过。
    - `check_labels.py` 对逐字转写的正确版本报告 3/3 通过（退出码 0）；对故意写错 `CO2`、`umol m-2 s-1`、缺失英文行的版本报告 1 通过 / 2 失败（退出码 2），并给出首个差异字符、缺失符号列表、旧错字残留与缺失语言诊断。
+   - 后续补充验证：`composite_labels.py` 能按 `Arial 8 pt` 与 `{"family":"Arial"}` 解析到实际字体文件，并保持逐字符回退；`check_labels.py` 对把中英文写成一个合并字符串的转写版本报告 3/3 通过（退出码 0），且仍能检出写错旧文本的版本（退出码 2）；`intake_case.py` 对 0–1 归一化 bbox 能给出需转换为像素坐标的警告；`find_font_by_name` 对 Arial、Times New Roman、SimSun 解析到对应字体文件，对不存在的 Noto Sans CJK SC 在 Windows 上回退到微软雅黑。
    - `make_result.py` 按合同生成 `result.json`，包含 `case_id`、`language`、`output_images`、`label_check`、`status`、`notes`，未报告缺失字段或缺失输出文件。
 2. **另一种字段结构的合成样例（`ALT-1`）**：使用 `id`、嵌套 `requirements.output_language` 对象、`target_labels` 映射、`box` 对象和 `result_schema`；`intake_case.py` 识别为 `zh` 并解析出标签与 bbox。`make_result.py` 在缺少图片时正确报告 `output_image` 缺失、`figure_zh.png` 缺失，`--strict` 返回退出码 3，说明缺失检测有效。
 
